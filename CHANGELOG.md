@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
+
 ## 0.2.5 - 2026-12-10
 
 ### Added
