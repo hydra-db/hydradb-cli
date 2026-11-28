@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 FIXTURES = json.loads(Path(__file__).with_name("fixtures.json").read_text())["responses"]
 
-SLOW_SECONDS = 3.0
+SLOW_SECONDS = 15.0
 NON_JSON_BODY = "<html><body>502 Bad Gateway</body></html>"
 
 # (method, path pattern, fixture for a good answer, fixture for an empty answer)
@@ -224,7 +224,12 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "list.ok" and isinstance(rec.body, dict) and rec.body.get("type") == "memory":
             name = "list.memory"
         fixture = FIXTURES[name]
-        self._send(fixture["status"], fixture["headers"], fixture["kind"], fixture["body"])
+        try:
+            self._send(fixture["status"], fixture["headers"], fixture["kind"], fixture["body"])
+        except (BrokenPipeError, ConnectionResetError):
+            # A client that timed out on a slow answer has already hung up.
+            if result != "slow":
+                raise
 
     def _send(self, status: int, headers: dict[str, str], kind: str, body: Any) -> None:
         payload = (json.dumps(body) if kind == "json" else str(body)).encode()

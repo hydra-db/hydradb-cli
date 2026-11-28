@@ -1,10 +1,20 @@
 """Common utilities shared across CLI commands."""
 
+import math
+import os
 import sys
 
 import httpx
 
-from hydradb_cli.config import get_api_key, get_base_url, get_collection, get_database, get_graph_collection
+from hydradb_cli.config import (
+    DEFAULT_TIMEOUT_SECONDS,
+    ENV_TIMEOUT_SECONDS,
+    get_api_key,
+    get_base_url,
+    get_collection,
+    get_database,
+    get_graph_collection,
+)
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.output import print_error, warn_deprecated
 
@@ -57,6 +67,20 @@ def resolve_scope_flags(
     return database or tenant_id, collection or sub_tenant_id
 
 
+def get_timeout_seconds() -> float:
+    """The request timeout from ``HYDRADB_TIMEOUT_SECONDS``, or exit if it is not a positive number."""
+    raw = os.environ.get(ENV_TIMEOUT_SECONDS)
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        print_error(f"{ENV_TIMEOUT_SECONDS} must be a positive number of seconds, got '{raw}'.")
+    return seconds
+
+
 def build_wrapper(
     api_key: str,
     base_url: str | None = None,
@@ -69,6 +93,7 @@ def build_wrapper(
         base_url=base_url or get_base_url(),
         database=database,
         collection=collection,
+        timeout=get_timeout_seconds(),
     )
 
 
@@ -85,6 +110,7 @@ def get_wrapper() -> HydraDB:
         database=get_database(),
         collection=get_collection(),
         graph_collection=get_graph_collection(),
+        timeout=get_timeout_seconds(),
     )
 
 

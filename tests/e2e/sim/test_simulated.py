@@ -56,15 +56,13 @@ AMBIGUOUS = ("500", "reset", "slow")
 MODES = ("json", "human")
 BUDGET_SECONDS = 30.0
 MAX_READ_ATTEMPTS = 3
+# Shorter than the simulator's SLOW_SECONDS, so a slow cell fails on the timeout.
+TIMEOUT_SECONDS = "1"
+
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
 # cells into strict expected failures: the marker must come off when the bug is fixed.
-F_NO_TIMEOUT = "F-cli-8"
-
-
 def _known(check: str, family: str, result: str, mode: str) -> str | None:
-    if check in ("reported", "json_error", "budget") and result == "slow":
-        return F_NO_TIMEOUT
     return None
 
 
@@ -113,6 +111,7 @@ def matrix(sim) -> dict[tuple[str, str, str], Cell]:
             "HYDRADB_API_KEY": API_KEY,
             "HYDRADB_BASE_URL": sim.base_url(run_id, Plan(result)),
             "HYDRADB_DATABASE": DATABASE,
+            "HYDRADB_TIMEOUT_SECONDS": TIMEOUT_SECONDS,
         }
         argv = ["-o", "json", *FAMILIES[family].argv] if mode == "json" else list(FAMILIES[family].argv)
         run = run_cli(argv, home=home, env=env, timeout=120)
