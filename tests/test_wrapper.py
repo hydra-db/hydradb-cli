@@ -471,7 +471,9 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class NewOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, request=None, request_options=None
+            ):
                 seen["called"] = ("new", cid, request)
                 return {}
 
@@ -482,7 +484,7 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class OldOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None, request_options=None):
                 seen["called"] = ("old", cid, request)
                 return {}
 

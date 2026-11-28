@@ -159,10 +159,16 @@ def ingest(
         _impl.do_ingest_knowledge_files(files, upsert=upsert, tenant_id=tid, sub_tenant_id=stid)
         return
     if kind == "knowledge":
+        if user_name:
+            print_error("--user-name applies to memories only; it cannot be combined with --kind knowledge.")
+        if markdown:
+            print_error("--markdown applies to memories only; it cannot be combined with --kind knowledge.")
         _impl.do_ingest_knowledge_text(
             _resolve_text_input(text),
             title=title,
             source_id=source_id,
+            infer=infer,
+            upsert=upsert,
             tenant_id=tid,
             sub_tenant_id=stid,
         )

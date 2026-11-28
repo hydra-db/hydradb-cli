@@ -330,6 +330,8 @@ def do_ingest_knowledge_text(
     *,
     title: str | None = None,
     source_id: str | None = None,
+    infer: bool = True,
+    upsert: bool | None = None,
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
@@ -344,6 +346,8 @@ def do_ingest_knowledge_text(
             text=text,
             title=title,
             source_id=source_id,
+            infer=infer,
+            upsert=upsert,
             database=tid,
             collection=stid,
         ),
@@ -503,6 +507,9 @@ def do_list(
             footer_parts.append(f"Next page: --page {current + 1}")
         if footer_parts:
             parts.append(Text("  " + "  |  ".join(footer_parts), style="dim"))
+        hidden = sum(1 for item in items if item.get("metadata") or item.get("additional_metadata"))
+        if hidden:
+            parts.append(Text(f"  {hidden} item(s) have metadata hidden here; -o json shows it.", style="dim"))
         return Group(*parts)
 
     print_result(result, fmt)
@@ -532,13 +539,8 @@ def do_inspect(
         with spinner("Fetching content..."):
             result = wrapper.context.inspect(id=source_id, mode=mode, acl=acl, database=tid, collection=stid)
     except HydraDBClientError as e:
-        if e.status_code == 404:
-            print_error(
-                f"Source '{source_id}' not found. This can happen if the file was uploaded "
-                f"under a different collection. Try specifying --sub-tenant-id explicitly."
-            )
-        else:
-            handle_api_error(e)
+        hint = "The source may be in a different collection; pass --collection." if e.status_code == 404 else None
+        handle_api_error(e, hint)
         return
     except httpx.RequestError as e:
         handle_network_error(e)

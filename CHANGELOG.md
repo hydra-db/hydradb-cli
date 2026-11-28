@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.2 - 2026-11-28
+
+### Fixed
+
+- Every API error now shows the HTTP status and the server's own message, for example `Authentication failed (HTTP 401): malformed API key`. Before, 401, 403, 429 and some 404 and 500 errors printed fixed text in place of both.
+- A write (ingest, delete, database create and the connector writes) is sent once when the API answers 5xx. The SDK's retries had sent it up to three times, though the first attempt may already have been applied.
+- A non-JSON answer with a 2xx status, such as a proxy's HTML page, now fails with an error that names what came back. Before, `feedback`, `subgraph`, `graph` and the connector catalogue printed it as the result and exited 0.
+- `query --title` keeps the `request_id` in its result, as every other query does, so `hydradb feedback` works on it.
+- `ingest --kind knowledge --text` now sends `--no-upsert` and `--no-infer`, and refuses `--user-name` and `--markdown`, which apply to memories only. Before, it accepted all four and dropped them.
+- The human `list` output says when an item's metadata is hidden and that `-o json` shows it.
+- `hydradb-sdk` is pinned exactly to 2.1.7, as the comment on the dependency always said. It was a range.
+
+### Added
+
+- `HYDRADB_TIMEOUT_SECONDS` sets how long one request waits for the API before the command fails. The default is 60 seconds, and the MCP server reads the same name.
+
 ## Unreleased
 
 ### Added

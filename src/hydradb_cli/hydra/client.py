@@ -84,6 +84,27 @@ def _unwrap_payload(body: Any) -> Any:
     return body if body is not None else {}
 
 
+def _read_body(response: httpx.Response) -> Any:
+    """The parsed JSON body of a request the wrapper sends itself.
+
+    Raises :class:`HydraDBClientError` with the server's message on an error
+    status. A success that is not JSON raises too, naming what came back: a
+    proxy can answer 200 with an HTML page, and that page is not a result.
+    """
+    try:
+        body = response.json() if response.content else None
+    except ValueError:
+        if not response.is_error:
+            kind = response.headers.get("content-type") or "no content type"
+            raise HydraDBClientError(
+                response.status_code, f"expected a JSON response, got {kind}: {response.text[:200]}"
+            ) from None
+        body = response.text or None
+    if response.is_error:
+        raise HydraDBClientError(response.status_code, _stringify_body(body))
+    return body
+
+
 def _request_id_of(obj: Any) -> str | None:
     """The ``meta.request_id`` of an SDK envelope, if it carries one.
 
@@ -134,6 +155,15 @@ class _Resource:
         except (ApiError, ParsingError, httpx.HTTPError) as exc:
             raise translate_sdk_error(exc) from exc
 
+    def _invoke_write(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """:meth:`_invoke` for a write, sent once.
+
+        The SDK retries a 5xx, 408, 409 or 429 up to twice. For a write, a 5xx
+        leaves the outcome unknown: the first attempt may have been applied,
+        so a retry can apply it again. The caller sees the error and decides.
+        """
+        return self._invoke(fn, *args, request_options={"max_retries": 0}, **kwargs)
+
 
 class _Databases(_Resource):
     """Database-scoped operations (was the ``tenant`` group)."""
@@ -146,7 +176,7 @@ class _Databases(_Resource):
         is_embeddings_tenant: bool | None = None,
         database_metadata_schema: Any | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.databases.create,
             database=database,
             embeddings_dimension=embeddings_dimension,
@@ -156,7 +186,7 @@ class _Databases(_Resource):
         return _unwrap(resp)
 
     def delete(self, *, database: str) -> dict:
-        resp = self._invoke(self._w._sdk.databases.delete, database=database)
+        resp = self._invoke_write(self._w._sdk.databases.delete, database=database)
         return _unwrap(resp)
 
     def list(self) -> dict:
@@ -198,17 +228,7 @@ class _Databases(_Resource):
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            # Same message extraction the SDK and BYOG paths use, so a 404 from
-            # the delete tombstone surfaces the API's own wording.
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body) or {}
+        return _unwrap_payload(_read_body(response)) or {}
 
     def stats(self, *, database: str | None = None) -> dict:
         resp = self._invoke(self._w._sdk.databases.stats, database=self._w._require_database(database))
@@ -273,26 +293,28 @@ class _Context(_Resource):
                 }.items()
                 if value is not None
             }
-            result = self._w._raw_post("/query", json_body=body)
-            return result if isinstance(result, dict) else {}
-
-        resp = self._invoke(
-            self._w._sdk.query,
-            type=kind,
-            query=query,
-            operator=operator,
-            max_results=max_results,
-            mode=mode,
-            alpha=alpha,
-            recency_bias=recency_bias,
-            graph_context=graph_context,
-            additional_context=additional_context,
-            query_by=query_by,
-            acl=acl,
-            database=database_name,
-            collection=collection_name,
-        )
-        data = _unwrap(resp)
+            resp = self._w._raw_post("/query", json_body=body)
+            data = _unwrap_payload(resp)
+        else:
+            resp = self._invoke(
+                self._w._sdk.query,
+                type=kind,
+                query=query,
+                operator=operator,
+                max_results=max_results,
+                mode=mode,
+                alpha=alpha,
+                recency_bias=recency_bias,
+                graph_context=graph_context,
+                additional_context=additional_context,
+                query_by=query_by,
+                acl=acl,
+                database=database_name,
+                collection=collection_name,
+            )
+            data = _unwrap(resp)
+        if not isinstance(data, dict):
+            return {}
         # Carry the request id into the payload rather than dropping it with
         # the rest of `meta`. It is additive -- /query's data has no
         # `request_id` of its own -- so the documented `--output json` shape
@@ -300,7 +322,7 @@ class _Context(_Resource):
         # by piping it. Without this the feedback command is unusable: nothing
         # else in the response identifies the query it would be about.
         request_id = _request_id_of(resp)
-        if request_id and isinstance(data, dict) and "request_id" not in data:
+        if request_id and "request_id" not in data:
             data["request_id"] = request_id
         return data
 
@@ -356,9 +378,12 @@ class _Context(_Resource):
             item: dict[str, Any] = {"id": source_id or "", "content": {"text": text}}
             if title:
                 item["title"] = title
+            # The API infers by default, so only a refusal needs sending.
+            if infer is False:
+                item["infer"] = False
             app_knowledge = json.dumps([item])
 
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.context.ingest,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
@@ -462,7 +487,7 @@ class _Context(_Resource):
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.context.delete,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
@@ -593,18 +618,7 @@ class _Graph(_Resource):
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            # Route through the same message extraction the SDK path uses, so a
-            # rejected Cypher query surfaces the compiler's own feedback rather
-            # than a bare status code.
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body)
+        return _unwrap_payload(_read_body(response))
 
     def query(
         self,
@@ -780,7 +794,7 @@ class _Feedback(_Resource):
         if metadata:
             body["metadata"] = metadata
 
-        return self._w._raw_post("/feedback", json_body=body)
+        return _unwrap_payload(self._w._raw_post("/feedback", json_body=body))
 
 
 class _Connectors(_Resource):
@@ -850,7 +864,7 @@ class _Connectors(_Resource):
         auth_type: str | None = None,
         sync_interval_seconds: int | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create,
             provider=provider,
             name=name,
@@ -864,7 +878,7 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def delete(self, connector_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete, connector_id)
         return _unwrap(resp)
 
     def discover(self, connector_id: str, *, cursor: str | None = None, limit: int | None = None) -> dict:
@@ -880,7 +894,7 @@ class _Connectors(_Resource):
         lookback_days: int | None = None,
     ) -> dict:
         """Activate resources and set sync options."""
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.configure,
             connector_id,
             resources=resources,
@@ -905,7 +919,7 @@ class _Connectors(_Resource):
         display_name: str | None = None,
         collection_override: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create_resource,
             connector_id,
             resource_id=resource_id,
@@ -916,12 +930,12 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def remove_resource(self, connector_id: str, resource_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
         return _unwrap(resp)
 
     def sync(self, connector_id: str) -> dict:
         """Trigger an on-demand sync cycle."""
-        resp = self._invoke(self._w._sdk.connectors.sync, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.sync, connector_id)
         return _unwrap(resp)
 
     # The SDK generates this method's name from the endpoint's summary text, so
@@ -940,7 +954,7 @@ class _Connectors(_Resource):
         for name in self._ROTATE_SDK_NAMES:
             fn = getattr(self._w._sdk.connectors, name, None)
             if fn is not None:
-                resp = self._invoke(fn, connector_id, request=credentials)
+                resp = self._invoke_write(fn, connector_id, request=credentials)
                 return _unwrap(resp)
         # A rename we have not seen. Say so plainly instead of failing with a
         # bare AttributeError from somewhere inside the generated client.
@@ -1010,27 +1024,15 @@ class HydraDB:
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        # Unwrap by SHAPE, never by assumption: the connector endpoints mostly
-        # return bare objects rather than a HandlerEnvelope.
-        if isinstance(body, dict) and "data" in body and ({"success", "meta", "error"} & body.keys()):
-            data = body["data"]
-            return data if data is not None else {}
-        return body if body is not None else {}
+        return _unwrap_payload(_read_body(response))
 
     def _raw_post(self, path: str, *, json_body: Any) -> Any:
         """POST an endpoint the SDK cannot express, with the same error contract.
 
         The sibling of :meth:`_raw_get` (CONTRACT §2 rule 7). Same auth and
-        ``API-Version: 2`` headers, same shape-based unwrapping, same
-        translated error type, so a caller cannot tell it from an SDK call.
+        ``API-Version: 2`` headers and the same translated error type. It
+        returns the body with its envelope intact, because ``/query`` keeps the
+        request id in ``meta``; callers unwrap with :func:`_unwrap_payload`.
         """
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -1046,15 +1048,7 @@ class HydraDB:
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body)
+        return _read_body(response)
 
     def _require_database(self, database: str | None) -> str:
         db = database or self.default_database

@@ -56,24 +56,13 @@ AMBIGUOUS = ("500", "reset", "slow")
 MODES = ("json", "human")
 BUDGET_SECONDS = 30.0
 MAX_READ_ATTEMPTS = 3
+# Shorter than the simulator's SLOW_SECONDS, so a slow cell fails on the timeout.
+TIMEOUT_SECONDS = "1"
+
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
 # cells into strict expected failures: the marker must come off when the bug is fixed.
-F_STATUS_DROPPED = "F-cli-5"
-F_WRITE_RETRIED = "F-cli-6"
-F_NONJSON_SUCCESS = "F-cli-7"
-F_NO_TIMEOUT = "F-cli-8"
-
-
 def _known(check: str, family: str, result: str, mode: str) -> str | None:
-    if check == "message" and result in ("401", "403", "404", "429", "500"):
-        return F_STATUS_DROPPED
-    if check == "sent_once" and result == "500" and family in ("ingest", "delete", "databases"):
-        return F_WRITE_RETRIED
-    if check in ("reported", "json_error") and result == "nonjson" and family in ("feedback", "subgraph", "graph"):
-        return F_NONJSON_SUCCESS
-    if check in ("reported", "json_error", "budget") and result == "slow":
-        return F_NO_TIMEOUT
     return None
 
 
@@ -122,6 +111,7 @@ def matrix(sim) -> dict[tuple[str, str, str], Cell]:
             "HYDRADB_API_KEY": API_KEY,
             "HYDRADB_BASE_URL": sim.base_url(run_id, Plan(result)),
             "HYDRADB_DATABASE": DATABASE,
+            "HYDRADB_TIMEOUT_SECONDS": TIMEOUT_SECONDS,
         }
         argv = ["-o", "json", *FAMILIES[family].argv] if mode == "json" else list(FAMILIES[family].argv)
         run = run_cli(argv, home=home, env=env, timeout=120)
@@ -259,7 +249,6 @@ def test_list_human_shows_every_item(ok):
         assert source["id"] in run.stdout and source["title"] in run.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-4")
 def test_list_human_shows_connector_metadata_or_says_it_is_hidden(ok):
     run, _ = ok("list", "--kind", "knowledge")
     shown = all(key in run.stdout for key in _data("list.ok")["sources"][1]["additional_metadata"])
@@ -285,7 +274,6 @@ def test_query_json_keeps_chunks_and_the_request_id(ok):
     assert body["request_id"] == FIXTURES["query.ok"]["body"]["meta"]["request_id"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-1")
 def test_title_filtered_query_keeps_the_request_id(ok):
     run, _ = ok("-o", "json", "query", "zephyr", "--kind", "knowledge", "--title", "Zephyr ownership")
     assert run.json().get("request_id") == FIXTURES["query.ok"]["body"]["meta"]["request_id"], run.stdout
@@ -394,7 +382,6 @@ def test_knowledge_text_ingest_sends_accepted_keys(ok):
     assert item == {"id": "k1", "title": "Ledger", "content": {"text": "ledger text"}}
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-2")
 @pytest.mark.parametrize("flag", ["--no-upsert", "--user-name=grace", "--markdown", "--no-infer"])
 def test_knowledge_text_ingest_honours_or_refuses_every_flag(ok, flag):
     run, requests = ok("ingest", "--kind", "knowledge", "--text", "ledger text", "--source-id", "k1", flag)
