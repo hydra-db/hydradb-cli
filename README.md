@@ -403,8 +403,12 @@ hydradb graph query "MATCH (p:Person) RETURN p.name AS name" --output json | jq 
 
 A collection is created by its first write, so there is no create-collection command.
 
-**Supported Cypher.** HydraDB supports a subset of openCypher. The server refuses
-other queries with a 400 error before it changes anything.
+**Supported Cypher.** HydraDB is moving graph collections to an engine that supports the
+subset of openCypher below. The server refuses other queries with a 400 error before it
+changes anything. A deployment that has not moved yet runs the previous engine. It accepts
+more Cypher and refuses `EXISTS { ... }`, and the ends of a `CREATE` or `MERGE` edge
+pattern become new nodes there rather than matching existing ids. `graph load` works on
+both.
 
 Writes:
 
