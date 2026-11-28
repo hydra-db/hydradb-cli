@@ -101,36 +101,30 @@ def _extract_error_message(detail: str) -> str:
         return detail
 
 
-def handle_api_error(e: HydraDBClientError) -> None:
-    """Format and print an API error, then exit."""
+_STATUS_LABELS = {
+    401: "Authentication failed",
+    403: "Access denied",
+    404: "Not found",
+    422: "Invalid request",
+    429: "Rate limited",
+    500: "Server error",
+}
+
+_STATUS_HINTS = {
+    401: "Check your API key or run 'hydradb login'.",
+    403: "Your API key may not have permission for this operation.",
+    429: "Wait and try again.",
+}
+
+
+def handle_api_error(e: HydraDBClientError, hint: str | None = None) -> None:
+    """Print an API error with its HTTP status and the server's message, then exit."""
     if e.status_code == 0:
         print_error(f"Connection error: {e.detail}")
-    elif e.status_code == 401:
-        print_error("Authentication failed. Check your API key or run 'hydradb login'.")
-    elif e.status_code == 403:
-        print_error("Access denied. Your API key may not have permission for this operation.")
-    elif e.status_code == 404:
-        msg = _extract_error_message(e.detail)
-        print_error(f"Not found: {msg}")
-    elif e.status_code == 422:
-        msg = _extract_error_message(e.detail)
-        print_error(f"Invalid request: {msg}")
-    elif e.status_code == 429:
-        print_error("Rate limited. Please wait and try again.")
-    elif e.status_code == 500:
-        msg = _extract_error_message(e.detail)
-        if "tenant collection statistics" in msg.lower():
-            print_error(
-                "Could not retrieve database stats. The database may not exist or the backend is temporarily "
-                "unavailable."
-            )
-        elif "memory service" in msg.lower():
-            print_error("Memory service is temporarily unavailable. Please try again.")
-        else:
-            print_error(f"Server error: {msg}")
-    else:
-        msg = _extract_error_message(e.detail)
-        print_error(f"API error (HTTP {e.status_code}): {msg}")
+    label = _STATUS_LABELS.get(e.status_code, "API error")
+    msg = _extract_error_message(e.detail)
+    hint = hint or _STATUS_HINTS.get(e.status_code)
+    print_error(" ".join(part for part in (f"{label} (HTTP {e.status_code}):", msg, hint) if part))
 
 
 def handle_network_error(e: httpx.RequestError) -> None:

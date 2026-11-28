@@ -59,15 +59,12 @@ MAX_READ_ATTEMPTS = 3
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
 # cells into strict expected failures: the marker must come off when the bug is fixed.
-F_STATUS_DROPPED = "F-cli-5"
 F_WRITE_RETRIED = "F-cli-6"
 F_NONJSON_SUCCESS = "F-cli-7"
 F_NO_TIMEOUT = "F-cli-8"
 
 
 def _known(check: str, family: str, result: str, mode: str) -> str | None:
-    if check == "message" and result in ("401", "403", "404", "429", "500"):
-        return F_STATUS_DROPPED
     if check == "sent_once" and result == "500" and family in ("ingest", "delete", "databases"):
         return F_WRITE_RETRIED
     if check in ("reported", "json_error") and result == "nonjson" and family in ("feedback", "subgraph", "graph"):

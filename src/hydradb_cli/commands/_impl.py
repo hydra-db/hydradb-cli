@@ -532,13 +532,8 @@ def do_inspect(
         with spinner("Fetching content..."):
             result = wrapper.context.inspect(id=source_id, mode=mode, acl=acl, database=tid, collection=stid)
     except HydraDBClientError as e:
-        if e.status_code == 404:
-            print_error(
-                f"Source '{source_id}' not found. This can happen if the file was uploaded "
-                f"under a different collection. Try specifying --sub-tenant-id explicitly."
-            )
-        else:
-            handle_api_error(e)
+        hint = "The source may be in a different collection; pass --collection." if e.status_code == 404 else None
+        handle_api_error(e, hint)
         return
     except httpx.RequestError as e:
         handle_network_error(e)
