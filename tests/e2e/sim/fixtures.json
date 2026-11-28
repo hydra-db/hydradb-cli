@@ -1,0 +1,1426 @@
+{
+  "recorded_at": "2026-11-28T03:30:20Z",
+  "responses": {
+    "collections.ok": {
+      "body": {
+        "data": {
+          "collections": [
+            "cs5bhbyjfz"
+          ],
+          "message": "Successfully retrieved sub-tenant IDs",
+          "sub_tenant_ids": [
+            "cs5bhbyjfz"
+          ]
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 21.9,
+          "request_id": "5ce812c6-384f-4f32-9284-5258f510b78f"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /databases/collections",
+      "status": 200
+    },
+    "connectors.empty": {
+      "body": {
+        "connectors": []
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /connectors",
+      "status": 200
+    },
+    "databases.create": {
+      "body": {
+        "data": {
+          "database": "e2e-cli-recorded",
+          "message": "Database creation started in the background. Use GET /databases/status?database=... to check progress.",
+          "status": "accepted",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 44.1,
+          "request_id": "c31308f8-2581-41af-a247-7db961b3c48d"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /databases",
+      "status": 200
+    },
+    "databases.delete": {
+      "body": {
+        "data": {
+          "database": "e2e-cli-recorded",
+          "message": "Tenant deregistered. Background cleanup is in progress.",
+          "status": "deletion_scheduled",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 20.8,
+          "request_id": "a9b642ff-7510-467a-a698-4a89c00d0a2b"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "DELETE /databases",
+      "status": 202
+    },
+    "databases.readiness": {
+      "body": {
+        "data": {
+          "database": "e2e-cli-recorded",
+          "infra": {
+            "graph_status": true,
+            "ready_for_ingestion": true,
+            "scheduler_status": true,
+            "vectorstore_status": {
+              "knowledge": true,
+              "memories": true
+            }
+          },
+          "message": "Deployed infrastructure status",
+          "org_id": "gpewcmb2jm",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 29.4,
+          "request_id": "6f1ff913-4385-45b5-a415-378d1323415e"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /databases/status",
+      "status": 200
+    },
+    "databases.stats": {
+      "body": {
+        "data": {
+          "database": "e2e-cli-recorded",
+          "knowledge_collection": {
+            "row_count": 2
+          },
+          "memory_collection": {
+            "row_count": 1
+          },
+          "message": "Successfully retrieved tenant collection statistics",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 15.3,
+          "request_id": "d53938f0-477f-4845-9d2c-5afd326bf85b"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /databases/stats",
+      "status": 200
+    },
+    "delete.ok": {
+      "body": {
+        "data": {
+          "deleted_count": 1,
+          "message": "Successfully deleted 1 source(s)",
+          "results": [
+            {
+              "deleted": true,
+              "id": "rec-k1"
+            }
+          ],
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 2626.9,
+          "request_id": "9c84a9f6-acc2-4e94-af36-3ba5b7afdece",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "DELETE /context",
+      "status": 200
+    },
+    "error.400": {
+      "body": {
+        "data": null,
+        "detail": {
+          "error_code": "INVALID_INPUT",
+          "message": "page_size must be between 1 and 100. See https://docs.hydradb.com/api-reference/v2/endpoint/list-documents for usage details. ",
+          "success": false
+        },
+        "error": {
+          "code": "INVALID_INPUT",
+          "message": "page_size must be between 1 and 100. See https://docs.hydradb.com/api-reference/v2/endpoint/list-documents for usage details. "
+        },
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 9.6,
+          "request_id": "3ee12620-92dd-48e1-bd07-81c8c27a62a1"
+        },
+        "success": false
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/list",
+      "status": 400
+    },
+    "error.400.unsupported_key": {
+      "body": {
+        "data": null,
+        "detail": {
+          "error_code": "INVALID_INPUT",
+          "message": "Invalid document_metadata: unsupported key(s) [title]; use \"additional_metadata\" for per-document metadata (supported keys: additional_metadata, document_metadata, evidence_kind, evidence_subject, file_id, id, infer, metadata, relations, source_id)",
+          "success": false
+        },
+        "error": {
+          "code": "INVALID_INPUT",
+          "message": "Invalid document_metadata: unsupported key(s) [title]; use \"additional_metadata\" for per-document metadata (supported keys: additional_metadata, document_metadata, evidence_kind, evidence_subject, file_id, id, infer, metadata, relations, source_id)"
+        },
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 14.4,
+          "request_id": "52f9d99e-b339-4fa9-8eed-58b5d9bf8d9e"
+        },
+        "success": false
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/ingest",
+      "status": 400
+    },
+    "error.401": {
+      "body": {
+        "data": null,
+        "detail": {
+          "error_code": "UNAUTHORIZED",
+          "message": "malformed API key",
+          "success": false
+        },
+        "error": {
+          "code": "UNAUTHORIZED",
+          "message": "malformed API key"
+        },
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 0.1,
+          "request_id": "1755f09d-3dcb-425d-af5f-8e58da4176f5"
+        },
+        "success": false
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /databases/status",
+      "status": 401
+    },
+    "error.404": {
+      "body": {
+        "data": null,
+        "detail": {
+          "error_code": "NOT_FOUND",
+          "message": "Source 'e2e-missing-id' not found. Verify the id is correct and the source has been ingested. See https://docs.hydradb.com/api-reference/v2/endpoint/fetch-content for usage details. ",
+          "success": false
+        },
+        "error": {
+          "code": "NOT_FOUND",
+          "message": "Source 'e2e-missing-id' not found. Verify the id is correct and the source has been ingested. See https://docs.hydradb.com/api-reference/v2/endpoint/fetch-content for usage details. "
+        },
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 26.5,
+          "request_id": "662b45d5-decd-483c-8b99-a21a0c4fd8f6"
+        },
+        "success": false
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/inspect",
+      "status": 404
+    },
+    "feedback.ok": {
+      "body": {
+        "data": {
+          "created_at": "2026-11-28T03:30:11.998316609Z",
+          "feedback_id": "5d1dabf8-7167-41da-bfa7-bae98fc5a1be",
+          "message": "Feedback recorded. Thank you \u2014 it is used to validate and improve retrieval quality.",
+          "recorded": true,
+          "request_id": "dfc126a3-b3d1-4cf6-a2e5-344965d99226"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 35.7,
+          "request_id": "d8aea7ab-30de-4267-94f0-8d6652c23de7",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /feedback",
+      "status": 201
+    },
+    "graph.collections": {
+      "body": {
+        "data": {
+          "collections": [
+            "people"
+          ],
+          "database": "e2e-cli-recorded-g"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "database": "e2e-cli-recorded-g",
+          "latency_ms": 9.1,
+          "request_id": "7c6a6e5c-967d-496f-a9df-0c411df75f61",
+          "tenant_id": "e2e-cli-recorded-g"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /byog/collections",
+      "status": 200
+    },
+    "graph.create": {
+      "body": {
+        "data": {
+          "cluster": "shared",
+          "database": "e2e-cli-recorded-g",
+          "status": "ready"
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "latency_ms": 42.4,
+          "request_id": "b141d076-9cc1-4b90-9fa5-5917c35029ea"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /byog/databases",
+      "status": 200
+    },
+    "graph.drop": {
+      "body": {
+        "data": {
+          "cluster": "shared",
+          "database": "e2e-cli-recorded-g",
+          "deleted": true,
+          "deleted_collections": [
+            "people"
+          ]
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "database": "e2e-cli-recorded-g",
+          "latency_ms": 129,
+          "request_id": "a0474cf9-7eea-4ba1-8e36-ae18e3ac8e22",
+          "tenant_id": "e2e-cli-recorded-g"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "DELETE /byog/databases",
+      "status": 200
+    },
+    "graph.empty": {
+      "body": {
+        "data": [],
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "database": "e2e-cli-recorded-g",
+          "latency_ms": 105.8,
+          "request_id": "094a3abf-06ef-46a2-8a68-cdcbb07ce763",
+          "tenant_id": "e2e-cli-recorded-g"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /byog/query",
+      "status": 200
+    },
+    "graph.ok": {
+      "body": {
+        "data": [
+          {
+            "name": "Ada",
+            "pid": "p1"
+          }
+        ],
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "database": "e2e-cli-recorded-g",
+          "latency_ms": 75.2,
+          "request_id": "49902f5d-75ad-4c06-b88b-07e684203eaf",
+          "tenant_id": "e2e-cli-recorded-g"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /byog/query",
+      "status": 200
+    },
+    "graph.write": {
+      "body": {
+        "data": [],
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "database": "e2e-cli-recorded-g",
+          "latency_ms": 366.2,
+          "request_id": "54ae68aa-3c06-4b38-8534-353c5b9340fa",
+          "tenant_id": "e2e-cli-recorded-g"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /byog/query",
+      "status": 200
+    },
+    "ingest.ok": {
+      "body": {
+        "data": {
+          "failed_count": 0,
+          "generation_started_at_ms": 1795836594645,
+          "message": "Knowledge uploaded successfully. Ingestion is asynchronous: this 202 means the sources were accepted and queued, not indexed. Poll GET /context/status?database=<database>&id=<source_id> until each source's indexing_status reaches a terminal state (completed or errored) before querying. See https://docs.hydradb.com/api-reference/v2/endpoint/source-status for usage details. ",
+          "results": [
+            {
+              "error": null,
+              "error_code": null,
+              "filename": "Zephyr ownership",
+              "id": "rec-k1",
+              "status": "queued"
+            }
+          ],
+          "success": true,
+          "success_count": 1
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 211.6,
+          "request_id": "19e263f0-c6a0-463b-aae0-5e59bfde6b62",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/ingest",
+      "status": 202
+    },
+    "inspect.ok": {
+      "body": {
+        "data": {
+          "content": "{\"acl_revision_captured\":true,\"acl_source_deployment_id\":\"free\",\"acl_admission_id\":\"720fcca46fba2f97697f6ffcb8673334\",\"acl_snapshot_signature\":\"2e29a0c0791d34870b7a5c001c70358781a0f4463ad60027000eec11cf454512\",\"acl_snapshot_signature_v3\":\"ecc75c7691762be20a663ac3666f9273a96a8cb8033f10597afd61c9416703d8\",\"id\":\"rec-k1\",\"tenant_id\":\"\",\"sub_tenant_id\":\"\",\"title\":\"Zephyr ownership\",\"source\":\"\",\"description\":\"\",\"url\":\"\",\"timestamp\":\"\",\"content\":{\"text\":\"The zephyr ledger is owned by the Atlas team.\",\"html_base64\":\"\",\"csv_base64\":\"\",\"markdown\":\"\",\"files\":[],\"layout\":[]},\"tenant_metadata\":{},\"document_metadata\":{},\"meta\":{},\"acl\":[]}",
+          "content_base64": null,
+          "content_type": "application/json",
+          "error": null,
+          "id": "rec-k1",
+          "inferred_content": null,
+          "message": "File fetched successfully",
+          "presigned_url": "https://presigned.example.invalid/redacted",
+          "size_bytes": 633,
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 121.2,
+          "request_id": "dfd2e5d4-e7f9-49e1-9e24-bd36e8c9f226",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/inspect",
+      "status": 200
+    },
+    "list.empty": {
+      "body": {
+        "data": {
+          "message": "Successfully fetched sources",
+          "pagination": {
+            "has_next": false,
+            "has_previous": false,
+            "page": 1,
+            "page_size": 50,
+            "total": 0,
+            "total_pages": 1
+          },
+          "sources": [],
+          "success": true,
+          "total": 0
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 23.3,
+          "request_id": "9492ebed-06c5-4f64-9088-18534a8aeb52",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/list",
+      "status": 200
+    },
+    "list.memory": {
+      "body": {
+        "data": {
+          "message": "Successfully fetched sources",
+          "pagination": {
+            "has_next": false,
+            "has_previous": false,
+            "page": 1,
+            "page_size": 50,
+            "total": 1,
+            "total_pages": 1
+          },
+          "success": true,
+          "total": 1,
+          "user_memories": [
+            {
+              "additional_metadata": {},
+              "collection": "cs5bhbyjfz",
+              "database": "e2e-cli-recorded",
+              "description": "",
+              "memory_id": "rec-m1",
+              "metadata": {},
+              "note": "",
+              "source_last_modified": "",
+              "sub_tenant_id": "cs5bhbyjfz",
+              "tables": [],
+              "tenant_id": "e2e-cli-recorded",
+              "timestamp": "2026-11-28T03:29:57.018692Z",
+              "title": "Grace tabs",
+              "type": "memory"
+            }
+          ]
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 18,
+          "request_id": "6d6326e1-c3e7-452a-b5e3-6a2df1869ec5",
+          "source_type": "memory",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/list",
+      "status": 200
+    },
+    "list.ok": {
+      "body": {
+        "data": {
+          "message": "Successfully fetched sources",
+          "pagination": {
+            "has_next": false,
+            "has_previous": false,
+            "page": 1,
+            "page_size": 50,
+            "total": 2,
+            "total_pages": 1
+          },
+          "sources": [
+            {
+              "additional_metadata": {},
+              "collection": "cs5bhbyjfz",
+              "database": "e2e-cli-recorded",
+              "description": "",
+              "id": "rec-k1",
+              "metadata": {},
+              "note": "",
+              "source_last_modified": "",
+              "sub_tenant_id": "cs5bhbyjfz",
+              "tenant_id": "e2e-cli-recorded",
+              "timestamp": "2026-11-28T03:29:56.990241Z",
+              "title": "Zephyr ownership",
+              "type": "document"
+            },
+            {
+              "additional_metadata": {
+                "app_provider": "slack",
+                "author_email": "ada.lovelace@example.com",
+                "author_name": "Ada Lovelace",
+                "channel_id": "C0123456789",
+                "channel_name": "payments-oncall-escalations",
+                "connector_id": "conn_01HZXABCDEFGHJKMNPQRSTVWXY",
+                "github_issue_number": 4242,
+                "github_repo": "hydra-db/hydradb-cli",
+                "labels": [
+                  "oncall",
+                  "payments",
+                  "failover",
+                  "ledger",
+                  "drill"
+                ],
+                "permalink": "https://example.slack.com/archives/C0123456789/p1732780000000100?thread_ts=1732779000.000200",
+                "slack_ts": "1732780000.000100",
+                "summary": "Weekly failover drill for the ledger service; escalation path runs through payments on-call first.",
+                "thread_ts": "1732779000.000200"
+              },
+              "collection": "cs5bhbyjfz",
+              "database": "e2e-cli-recorded",
+              "description": "",
+              "id": "rec-wide",
+              "metadata": {},
+              "note": "",
+              "source_last_modified": "",
+              "sub_tenant_id": "cs5bhbyjfz",
+              "tenant_id": "e2e-cli-recorded",
+              "timestamp": "2026-11-28T03:29:56.998814Z",
+              "title": "Failover drill thread",
+              "type": "document"
+            }
+          ],
+          "success": true,
+          "total": 2
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 17.7,
+          "request_id": "6418e726-b725-41bb-b6a2-ba3106f551ca",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /context/list",
+      "status": 200
+    },
+    "query.empty": {
+      "body": {
+        "data": {
+          "additional_context": {},
+          "additional_graph_context": {},
+          "chunks": [],
+          "forceful_relations": {
+            "declared": [],
+            "inferred": []
+          },
+          "graph": {
+            "paths": []
+          },
+          "graph_context": {
+            "chunk_id_to_group_ids": {},
+            "chunk_relations": [],
+            "query_paths": []
+          },
+          "llm_prompt": "# Instructions\n\nThis is the response markdown for the query: nothing here\n\nNo results found for this query.\n",
+          "sources": [],
+          "tabular_data": null
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 698.3,
+          "request_id": "b3061a3b-a5c2-4673-acd1-0a9449d4e91e",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /query",
+      "status": 200
+    },
+    "query.ok": {
+      "body": {
+        "data": {
+          "additional_context": {},
+          "additional_graph_context": {},
+          "chunks": [
+            {
+              "additional_metadata": null,
+              "chunk_content": "{\"acl_revision_captured\":true,\"acl_source_deployment_id\":\"free\",\"acl_admission_id\":\"720fcca46fba2f97697f6ffcb8673334\",\"acl_snapshot_signature\":\"2e29a0c0791d34870b7a5c001c70358781a0f4463ad60027000eec11cf454512\",\"acl_snapshot_signature_v3\":\"ecc75c7691762be20a663ac3666f9273a96a8cb8033f10597afd61c9416703d8\",\"id\":\"rec-k1\",\"tenant_id\":\"\",\"sub_tenant_id\":\"\",\"title\":\"Zephyr ownership\",\"source\":\"\",\"description\":\"\",\"url\":\"\",\"timestamp\":\"\",\"content\":{\"text\":\"The zephyr ledger is owned by the Atlas team.\",\"html_base64\":\"\",\"csv_base64\":\"\",\"markdown\":\"\",\"files\":[],\"layout\":[]},\"tenant_metadata\":{},\"document_metadata\":{},\"meta\":{},\"acl\":[]}",
+              "chunk_uuid": "rec-k1_chunk_0000",
+              "extra_context_ids": null,
+              "id": "rec-k1",
+              "layout": null,
+              "metadata": {},
+              "relevancy_score": 0.4867571647494036,
+              "source_last_updated_time": "2026-11-28T03:29:56.990241Z",
+              "source_title": "Zephyr ownership",
+              "source_type": "document",
+              "source_upload_time": "2026-11-28T03:29:56.990241Z"
+            },
+            {
+              "additional_metadata": {
+                "app_provider": "slack",
+                "author_email": "ada.lovelace@example.com",
+                "author_name": "Ada Lovelace",
+                "channel_id": "C0123456789",
+                "channel_name": "payments-oncall-escalations",
+                "connector_id": "conn_01HZXABCDEFGHJKMNPQRSTVWXY",
+                "github_issue_number": 4242,
+                "github_repo": "hydra-db/hydradb-cli",
+                "labels": [
+                  "oncall",
+                  "payments",
+                  "failover",
+                  "ledger",
+                  "drill"
+                ],
+                "permalink": "https://example.slack.com/archives/C0123456789/p1732780000000100?thread_ts=1732779000.000200",
+                "slack_ts": "1732780000.000100",
+                "summary": "Weekly failover drill for the ledger service; escalation path runs through payments on-call first.",
+                "thread_ts": "1732779000.000200"
+              },
+              "chunk_content": "{\"acl_revision_captured\":true,\"acl_source_deployment_id\":\"free\",\"acl_admission_id\":\"8285e1b87ca25651ccb09b238441ce70\",\"acl_snapshot_signature\":\"5b0c5a33c3e1eb186679c9ef79b362d09a9e55f5ba7ab0a9155a0d828191d919\",\"acl_snapshot_signature_v3\":\"70cd46f838a529e5ba22bf5e339576f6fd074113537f6d3ac80fc89a34a51708\",\"id\":\"rec-wide\",\"tenant_id\":\"\",\"sub_tenant_id\":\"\",\"title\":\"Failover drill thread\",\"source\":\"\",\"description\":\"\",\"url\":\"\",\"timestamp\":\"\",\"content\":{\"text\":\"The failover drill for the ledger runs every Tuesday.\",\"html_base64\":\"\",\"csv_base64\":\"\",\"markdown\":\"\",\"files\":[],\"layout\":[]},\"tenant_metadata\":{},\"document_metadata\":{\"app_provider\":\"slack\",\"author_email\":\"ada.lovelace@example.com\",\"author_name\":\"Ada Lovelace\",\"channel_id\":\"C0123456789\",\"channel_name\":\"payments-oncall-escalations\",\"connector_id\":\"conn_01HZXABCDEFGHJKMNPQRSTVWXY\",\"github_issue_number\":4242,\"github_repo\":\"hydra-db/hydradb-cli\",\"labels\":[\"oncall\",\"payments\",\"failover\",\"ledger\",\"drill\"],\"permalink\":\"https://example.slack.com/archives/C0123456789/p1732780000000100?thread_ts=1732779000.000200\",\"slack_ts\":\"1732780000.000100\",\"summary\":\"Weekly failover drill for the ledger service; escalation path runs through payments on-call first.\",\"thread_ts\":\"1732779000.000200\"},\"meta\":{},\"acl\":[]}",
+              "chunk_uuid": "rec-wide_chunk_0000",
+              "extra_context_ids": null,
+              "id": "rec-wide",
+              "layout": null,
+              "metadata": {},
+              "relevancy_score": 0.11747769869152414,
+              "source_last_updated_time": "2026-11-28T03:29:56.998814Z",
+              "source_title": "Failover drill thread",
+              "source_type": "document",
+              "source_upload_time": "2026-11-28T03:29:56.998814Z"
+            }
+          ],
+          "forceful_relations": {
+            "declared": [],
+            "inferred": []
+          },
+          "graph": {
+            "paths": [
+              {
+                "chunk_ids": [],
+                "combined_context": "Graph summary cluster 1 (chronological). Walks: zephyr ledger \u2192 atlas team",
+                "relevancy_score": 1,
+                "triplets": [
+                  {
+                    "relation": {
+                      "canonical_predicate": "owned by",
+                      "chunk_id": "rec-k1_chunk_0000",
+                      "context": "The zephyr ledger is owned by the Atlas team.",
+                      "raw_predicate": "owned by",
+                      "relationship_id": "e219fbfe97eb90ed8800b954540c1f0c",
+                      "source_entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                      "target_entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                      "timestamp": 1795836601
+                    },
+                    "source": {
+                      "entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                      "identifier": null,
+                      "name": "zephyr ledger",
+                      "namespace": "projects",
+                      "type": "PROJECT"
+                    },
+                    "target": {
+                      "entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                      "identifier": null,
+                      "name": "atlas team",
+                      "namespace": "organizations",
+                      "type": "ORGANIZATION"
+                    }
+                  }
+                ]
+              },
+              {
+                "chunk_ids": [
+                  "rec-wide_chunk_0000"
+                ],
+                "combined_context": "failover drill scheduled for every tuesday (every Tuesday): The failover drill for the ledger runs every Tuesday.",
+                "relevancy_score": 0.0021928950027536,
+                "triplets": [
+                  {
+                    "relation": {
+                      "canonical_predicate": "scheduled for",
+                      "chunk_id": "rec-wide_chunk_0000",
+                      "context": "The failover drill for the ledger runs every Tuesday.",
+                      "raw_predicate": "scheduled for",
+                      "relationship_id": "90ff9410350bb42b91ea7f5b35f2b28e",
+                      "source_entity_id": "5de0d60cfee40d5a3d4ea1956c18470d",
+                      "target_entity_id": "4e1c73d210cbbae1890db90f756326f8",
+                      "temporal_details": "every Tuesday",
+                      "timestamp": 1795836601.091632
+                    },
+                    "source": {
+                      "entity_id": "5de0d60cfee40d5a3d4ea1956c18470d",
+                      "identifier": null,
+                      "name": "failover drill",
+                      "namespace": "events",
+                      "type": "EVENT"
+                    },
+                    "target": {
+                      "entity_id": "4e1c73d210cbbae1890db90f756326f8",
+                      "identifier": null,
+                      "name": "every tuesday",
+                      "namespace": "concepts",
+                      "type": "CONCEPT"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "graph_context": {
+            "chunk_id_to_group_ids": {
+              "rec-wide_chunk_0000": [
+                "p_1"
+              ]
+            },
+            "chunk_relations": [
+              {
+                "combined_context": "failover drill scheduled for every tuesday (every Tuesday): The failover drill for the ledger runs every Tuesday.",
+                "group_id": "p_1",
+                "relevancy_score": 0.0021928950027536,
+                "source_chunk_ids": [
+                  "rec-wide_chunk_0000"
+                ],
+                "triplets": [
+                  {
+                    "relation": {
+                      "canonical_predicate": "scheduled for",
+                      "chunk_id": "rec-wide_chunk_0000",
+                      "context": "The failover drill for the ledger runs every Tuesday.",
+                      "raw_predicate": "scheduled for",
+                      "relationship_id": "90ff9410350bb42b91ea7f5b35f2b28e",
+                      "source_entity_id": "5de0d60cfee40d5a3d4ea1956c18470d",
+                      "target_entity_id": "4e1c73d210cbbae1890db90f756326f8",
+                      "temporal_details": "every Tuesday",
+                      "timestamp": 1795836601.091632
+                    },
+                    "source": {
+                      "entity_id": "5de0d60cfee40d5a3d4ea1956c18470d",
+                      "identifier": null,
+                      "name": "failover drill",
+                      "namespace": "events",
+                      "type": "EVENT"
+                    },
+                    "target": {
+                      "entity_id": "4e1c73d210cbbae1890db90f756326f8",
+                      "identifier": null,
+                      "name": "every tuesday",
+                      "namespace": "concepts",
+                      "type": "CONCEPT"
+                    }
+                  }
+                ]
+              }
+            ],
+            "query_paths": [
+              {
+                "combined_context": "Graph summary cluster 1 (chronological). Walks: zephyr ledger \u2192 atlas team",
+                "group_id": null,
+                "relevancy_score": 1,
+                "source_chunk_ids": null,
+                "triplets": [
+                  {
+                    "relation": {
+                      "canonical_predicate": "owned by",
+                      "chunk_id": "rec-k1_chunk_0000",
+                      "context": "The zephyr ledger is owned by the Atlas team.",
+                      "raw_predicate": "owned by",
+                      "relationship_id": "e219fbfe97eb90ed8800b954540c1f0c",
+                      "source_entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                      "target_entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                      "timestamp": 1795836601
+                    },
+                    "source": {
+                      "entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                      "identifier": null,
+                      "name": "zephyr ledger",
+                      "namespace": "projects",
+                      "type": "PROJECT"
+                    },
+                    "target": {
+                      "entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                      "identifier": null,
+                      "name": "atlas team",
+                      "namespace": "organizations",
+                      "type": "ORGANIZATION"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "llm_prompt": "# Instructions\n\nThis is the response markdown for the query: who owns the zephyr ledger\n\nEach result below has one or both of these parts:\n- **Original content:** text from the original source document.\n- **Enriched content:** extra context added by enrichment on top of the original content, when there is any. It is not part of the source document.\n\n**Found:** 2 results across 2 sources \u00b7 2 related facts\n\n## Results\n\nThe chunks retrieved for this query, ranked by relevance to it. Cite them by number, e.g. [1].\n\n### 1. Zephyr ownership\n- **Relevance:** 0.49 \u00b7 **Type:** document\n- **Id:** rec-k1 \u00b7 **Last updated:** 2026-11-28T03:29:56.990241Z\n\n**Original content:**\n{\"acl_revision_captured\":true,\"acl_source_deployment_id\":\"free\",\"acl_admission_id\":\"720fcca46fba2f97697f6ffcb8673334\",\"acl_snapshot_signature\":\"2e29a0c0791d34870b7a5c001c70358781a0f4463ad60027000eec11cf454512\",\"acl_snapshot_signature_v3\":\"ecc75c7691762be20a663ac3666f9273a96a8cb8033f10597afd61c9416703d8\",\"id\":\"rec-k1\",\"tenant_id\":\"\",\"sub_tenant_id\":\"\",\"title\":\"Zephyr ownership\",\"source\":\"\",\"description\":\"\",\"url\":\"\",\"timestamp\":\"\",\"content\":{\"text\":\"The zephyr ledger is owned by the Atlas team.\",\"html_base64\":\"\",\"csv_base64\":\"\",\"markdown\":\"\",\"files\":[],\"layout\":[]},\"tenant_metadata\":{},\"document_metadata\":{},\"meta\":{},\"acl\":[]}\n\n---\n\n### 2. Failover drill thread\n- **Relevance:** 0.12 \u00b7 **Type:** document\n- **Id:** rec-wide \u00b7 **Last updated:** 2026-11-28T03:29:56.998814Z\n\n**Original content:**\n{\"acl_revision_captured\":true,\"acl_source_deployment_id\":\"free\",\"acl_admission_id\":\"8285e1b87ca25651ccb09b238441ce70\",\"acl_snapshot_signature\":\"5b0c5a33c3e1eb186679c9ef79b362d09a9e55f5ba7ab0a9155a0d828191d919\",\"acl_snapshot_signature_v3\":\"70cd46f838a529e5ba22bf5e339576f6fd074113537f6d3ac80fc89a34a51708\",\"id\":\"rec-wide\",\"tenant_id\":\"\",\"sub_tenant_id\":\"\",\"title\":\"Failover drill thread\",\"source\":\"\",\"description\":\"\",\"url\":\"\",\"timestamp\":\"\",\"content\":{\"text\":\"The failover drill for the ledger runs every Tuesday.\",\"html_base64\":\"\",\"csv_base64\":\"\",\"markdown\":\"\",\"files\":[],\"layout\":[]},\"tenant_metadata\":{},\"document_metadata\":{\"app_provider\":\"slack\",\"author_email\":\"ada.lovelace@example.com\",\"author_name\":\"Ada Lovelace\",\"channel_id\":\"C0123456789\",\"channel_name\":\"payments-oncall-escalations\",\"connector_id\":\"conn_01HZXABCDEFGHJKMNPQRSTVWXY\",\"github_issue_number\":4242,\"github_repo\":\"hydra-db/hydradb-cli\",\"labels\":[\"oncall\",\"payments\",\"failover\",\"ledger\",\"drill\"],\"permalink\":\"https://example.slack.com/archives/C0123456789/p1732780000000100?thread_ts=1732779000.000200\",\"slack_ts\":\"1732780000.000100\",\"summary\":\"Weekly failover drill for the ledger service; escalation path runs through payments on-call first.\",\"thread_ts\":\"1732779000.000200\"},\"meta\":{},\"acl\":[]}\n\n## Related facts\n\nFacts from the knowledge graph that connect entities in the results.\n\n- **zephyr ledger** \u2014owned by\u2192 **atlas team** (relevance 1.00)\n  - evidence: \"The zephyr ledger is owned by the Atlas team.\"\n- **failover drill** \u2014scheduled for [every Tuesday]\u2192 **every tuesday** (relevance 0.00)\n  - evidence: \"The failover drill for the ledger runs every Tuesday.\"\n\n## Sources\n\nThe documents the results above came from, each listed once.\n\n1. **Zephyr ownership** (document, id: rec-k1) \u2014 updated 2026-11-28T03:29:56.990241Z\n2. **Failover drill thread** (document, id: rec-wide) \u2014 updated 2026-11-28T03:29:56.998814Z\n",
+          "sources": [
+            {
+              "additional_metadata": {},
+              "app_external_id": null,
+              "app_kind": null,
+              "app_provider": null,
+              "description": "",
+              "id": "rec-k1",
+              "metadata": {},
+              "timestamp": "2026-11-28T03:29:56.990241Z",
+              "title": "Zephyr ownership",
+              "type": "document",
+              "url": ""
+            },
+            {
+              "additional_metadata": {
+                "app_provider": "slack",
+                "author_email": "ada.lovelace@example.com",
+                "author_name": "Ada Lovelace",
+                "channel_id": "C0123456789",
+                "channel_name": "payments-oncall-escalations",
+                "connector_id": "conn_01HZXABCDEFGHJKMNPQRSTVWXY",
+                "github_issue_number": 4242,
+                "github_repo": "hydra-db/hydradb-cli",
+                "labels": [
+                  "oncall",
+                  "payments",
+                  "failover",
+                  "ledger",
+                  "drill"
+                ],
+                "permalink": "https://example.slack.com/archives/C0123456789/p1732780000000100?thread_ts=1732779000.000200",
+                "slack_ts": "1732780000.000100",
+                "summary": "Weekly failover drill for the ledger service; escalation path runs through payments on-call first.",
+                "thread_ts": "1732779000.000200"
+              },
+              "app_external_id": null,
+              "app_kind": null,
+              "app_provider": null,
+              "description": "",
+              "id": "rec-wide",
+              "metadata": {},
+              "timestamp": "2026-11-28T03:29:56.998814Z",
+              "title": "Failover drill thread",
+              "type": "document",
+              "url": ""
+            }
+          ],
+          "tabular_data": null
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 1642.9,
+          "request_id": "dfc126a3-b3d1-4cf6-a2e5-344965d99226",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "POST /query",
+      "status": 200
+    },
+    "relations.empty": {
+      "body": {
+        "data": {
+          "auxiliary_relations": [],
+          "auxiliary_truncated": false,
+          "is_truncated": false,
+          "message": "Successfully fetched relations for source",
+          "next_cursor": null,
+          "read_status": "complete",
+          "relations": [],
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 157.4,
+          "request_id": "335198ab-3dd9-4b3a-99b0-4f0e3867febc",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/relations",
+      "status": 200
+    },
+    "relations.ok": {
+      "body": {
+        "data": {
+          "auxiliary_relations": [
+            {
+              "chunk_id": "",
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "relations": [
+                {
+                  "canonical_predicate": "present_in",
+                  "chunk_id": null,
+                  "collection": "cs5bhbyjfz",
+                  "confidence": 1,
+                  "context": "",
+                  "database": "cs5bhbyjfz",
+                  "raw_predicate": "present_in",
+                  "relationship_id": "syn:present_in:5a5c0f0d53f68d28",
+                  "source_entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                  "source_id": "rec-k1",
+                  "synthesized": true,
+                  "target_entity_id": "rec-k1",
+                  "temporal_details": null,
+                  "timestamp": "2026-11-28T03:30:10Z"
+                }
+              ],
+              "source": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                "identifier": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                "name": "atlas team",
+                "namespace": "organizations",
+                "provider": "",
+                "type": "ORGANIZATION"
+              },
+              "target": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "rec-k1",
+                "hydration": "stub",
+                "identifier": null,
+                "name": "",
+                "namespace": "sources",
+                "provider": "",
+                "type": "SOURCE"
+              }
+            },
+            {
+              "chunk_id": "",
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "relations": [
+                {
+                  "canonical_predicate": "present_in",
+                  "chunk_id": null,
+                  "collection": "cs5bhbyjfz",
+                  "confidence": 1,
+                  "context": "",
+                  "database": "cs5bhbyjfz",
+                  "raw_predicate": "present_in",
+                  "relationship_id": "syn:present_in:7fc0784a573853f8",
+                  "source_entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                  "source_id": "rec-k1",
+                  "synthesized": true,
+                  "target_entity_id": "rec-k1",
+                  "temporal_details": null,
+                  "timestamp": "2026-11-28T03:30:10Z"
+                }
+              ],
+              "source": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                "identifier": "d815019d1cbf721a164f548e4a0985ca",
+                "name": "zephyr ledger",
+                "namespace": "projects",
+                "provider": "",
+                "type": "PROJECT"
+              },
+              "target": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "rec-k1",
+                "hydration": "stub",
+                "identifier": null,
+                "name": "",
+                "namespace": "sources",
+                "provider": "",
+                "type": "SOURCE"
+              }
+            }
+          ],
+          "auxiliary_truncated": false,
+          "is_truncated": false,
+          "message": "Successfully fetched relations for source",
+          "next_cursor": null,
+          "read_status": "complete",
+          "relations": [
+            {
+              "chunk_id": "rec-k1_chunk_0000",
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "relations": [
+                {
+                  "canonical_predicate": "owned by",
+                  "chunk_id": "rec-k1_chunk_0000",
+                  "collection": "cs5bhbyjfz",
+                  "confidence": 0.8,
+                  "context": "The zephyr ledger is owned by the Atlas team.",
+                  "database": "cs5bhbyjfz",
+                  "raw_predicate": "owned by",
+                  "relationship_id": "e219fbfe97eb90ed8800b954540c1f0c",
+                  "source_entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                  "source_id": "rec-k1",
+                  "target_entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                  "temporal_details": null,
+                  "timestamp": "2026-11-28T03:30:01Z"
+                }
+              ],
+              "source": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                "identifier": null,
+                "name": "zephyr ledger",
+                "namespace": "projects",
+                "provider": "",
+                "type": "PROJECT"
+              },
+              "target": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                "identifier": null,
+                "name": "atlas team",
+                "namespace": "organizations",
+                "provider": "",
+                "type": "ORGANIZATION"
+              }
+            }
+          ],
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 664.9,
+          "request_id": "3d8623b4-4cbc-436d-89ed-2aec73abbf29",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/relations",
+      "status": 200
+    },
+    "status.ok": {
+      "body": {
+        "data": {
+          "statuses": [
+            {
+              "error_code": "",
+              "error_message": "",
+              "id": "rec-k1",
+              "indexing_status": "completed",
+              "message": "Processing status retrieved successfully",
+              "success": true
+            },
+            {
+              "error_code": "",
+              "error_message": "",
+              "id": "rec-wide",
+              "indexing_status": "completed",
+              "message": "Processing status retrieved successfully",
+              "success": true
+            }
+          ]
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 21.4,
+          "request_id": "b5b49d73-f74d-42ab-ae98-1a1a1a43350a",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/status",
+      "status": 200
+    },
+    "subgraph.empty": {
+      "body": {
+        "data": {
+          "auxiliary_relations": [],
+          "auxiliary_truncated": false,
+          "is_truncated": false,
+          "max_depth_reached": 0,
+          "message": "Successfully fetched source subgraph",
+          "relations": [],
+          "seed_source_id": "e2e-missing-id",
+          "sources": [],
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 56,
+          "request_id": "57134819-38ef-47f6-8f80-49da0d603a28",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/e2e-missing-id/subgraph",
+      "status": 200
+    },
+    "subgraph.ok": {
+      "body": {
+        "data": {
+          "auxiliary_relations": [
+            {
+              "chunk_id": "",
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "relations": [
+                {
+                  "canonical_predicate": "present_in",
+                  "chunk_id": null,
+                  "collection": "cs5bhbyjfz",
+                  "confidence": 1,
+                  "context": "",
+                  "database": "cs5bhbyjfz",
+                  "raw_predicate": "present_in",
+                  "relationship_id": "syn:present_in:5a5c0f0d53f68d28",
+                  "source_entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                  "source_id": "rec-k1",
+                  "synthesized": true,
+                  "target_entity_id": "rec-k1",
+                  "temporal_details": null,
+                  "timestamp": "2026-11-28T03:30:11Z"
+                }
+              ],
+              "source": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                "identifier": "720f2c418a55c881d1a3ccfb83e9d9b7",
+                "name": "atlas team",
+                "namespace": "organizations",
+                "provider": "",
+                "type": "ORGANIZATION"
+              },
+              "target": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "rec-k1",
+                "hydration": "stub",
+                "identifier": null,
+                "name": "",
+                "namespace": "sources",
+                "provider": "",
+                "type": "SOURCE"
+              }
+            },
+            {
+              "chunk_id": "",
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "relations": [
+                {
+                  "canonical_predicate": "present_in",
+                  "chunk_id": null,
+                  "collection": "cs5bhbyjfz",
+                  "confidence": 1,
+                  "context": "",
+                  "database": "cs5bhbyjfz",
+                  "raw_predicate": "present_in",
+                  "relationship_id": "syn:present_in:7fc0784a573853f8",
+                  "source_entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                  "source_id": "rec-k1",
+                  "synthesized": true,
+                  "target_entity_id": "rec-k1",
+                  "temporal_details": null,
+                  "timestamp": "2026-11-28T03:30:11Z"
+                }
+              ],
+              "source": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "d815019d1cbf721a164f548e4a0985ca",
+                "identifier": "d815019d1cbf721a164f548e4a0985ca",
+                "name": "zephyr ledger",
+                "namespace": "projects",
+                "provider": "",
+                "type": "PROJECT"
+              },
+              "target": {
+                "collection": "cs5bhbyjfz",
+                "database": "cs5bhbyjfz",
+                "entity_id": "rec-k1",
+                "hydration": "stub",
+                "identifier": null,
+                "name": "",
+                "namespace": "sources",
+                "provider": "",
+                "type": "SOURCE"
+              }
+            }
+          ],
+          "auxiliary_truncated": false,
+          "is_truncated": false,
+          "max_depth_reached": 0,
+          "message": "Successfully fetched source subgraph",
+          "relations": [],
+          "seed_source_id": "rec-k1",
+          "sources": [
+            {
+              "collection": "cs5bhbyjfz",
+              "database": "cs5bhbyjfz",
+              "depth": 0,
+              "hydration": "stub",
+              "source_id": "rec-k1"
+            }
+          ],
+          "success": true
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "cs5bhbyjfz",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 49.3,
+          "request_id": "f9a73305-3447-4894-a50d-58f293e93305",
+          "source_type": "knowledge",
+          "sub_tenant_id": "cs5bhbyjfz",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "GET /context/rec-k1/subgraph",
+      "status": 200
+    }
+  }
+}
