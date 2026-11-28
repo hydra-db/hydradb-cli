@@ -508,9 +508,9 @@ def test_graph_database_lifecycle(world: World):
     _refused(world.cli_json("graph", "collections", "-d", name, database=None), "not found")
 
 
-@scenario("graph.load", "graph load", finding="F-cli-3")
+@scenario("graph.load", "graph load")
 def test_graph_load(world: World, tmp_path: Path):
-    rows = [{"pid": "L1", "name": "Lin"}, {"pid": "L2", "name": "Mae"}]
+    rows = [{"pid": 1, "name": "Lin"}, {"pid": 2, "name": "Mae"}]
     data = tmp_path / "rows.json"
     data.write_text(json.dumps(rows))
     g = world.graph_database
@@ -518,10 +518,9 @@ def test_graph_load(world: World, tmp_path: Path):
         world.cli_json("graph", "load", str(data), "-l", "Loaded", "-k", "pid", "-d", g, "-c", "loaded", database=None)
     )
     assert loaded.json()["loaded"] == 2
-    back = world.cli_json(
-        "graph", "query", "MATCH (n:Loaded) RETURN n.pid AS pid ORDER BY pid", "-d", g, "-c", "loaded", database=None
-    )
-    assert _ok(back).json() == [{"pid": "L1"}, {"pid": "L2"}]
+    cypher = "MATCH (n:Loaded) RETURN n.pid AS pid, n.name AS name ORDER BY pid"
+    back = world.cli_json("graph", "query", cypher, "-d", g, "-c", "loaded", database=None)
+    assert _ok(back).json() == rows
 
 
 # ── connectors (read for real; writes only against a connector that does not exist) ──
