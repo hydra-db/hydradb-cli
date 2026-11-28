@@ -9,14 +9,13 @@ from __future__ import annotations
 import re
 
 from tests.e2e.command_tree import leaf_commands
-from tests.e2e.live import test_live
+from tests.e2e.live import test_acl, test_live
 from tests.e2e.live.scenario import EXCLUDED
 
 
 def _scenario_marks():
-    for name, obj in vars(test_live).items():
-        if not name.startswith("test_"):
-            continue
+    tests = [obj for module in (test_live, test_acl) for name, obj in vars(module).items() if name.startswith("test_")]
+    for obj in tests:
         for mark in getattr(obj, "pytestmark", []):
             if mark.name == "scenario":
                 yield mark

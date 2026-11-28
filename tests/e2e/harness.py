@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -162,3 +163,18 @@ class HarnessApi:
             "/context/ingest",
             data={"database": database, "type": "knowledge", "app_knowledge": json.dumps([item])},
         )
+
+    def set_acl(self, database: str, collection: str, source_id: str, acl: list[str]) -> httpx.Response:
+        """Replace an item's whole ACL. The CLI has no command that does this (F-cli-acl-1)."""
+        body = {"database": database, "collection": collection, "acl": acl}
+        return self.request("PATCH", f"/context/{quote(source_id, safe='')}/metadata", json=body)
+
+    def visible_ids(self, database: str, kind: str, acl: list[str]) -> set[str]:
+        """The ids ``list`` returns to a reader with these principals, read without the CLI."""
+        resp = self.request(
+            "POST", "/context/list", json={"database": database, "type": kind, "acl": acl, "page_size": 100}
+        )
+        resp.raise_for_status()
+        data = resp.json()["data"]
+        data = data.get("inner", data)
+        return {s.get("id") or s.get("memory_id") for s in data.get("sources") or data.get("user_memories") or []}

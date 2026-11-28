@@ -20,6 +20,7 @@ What one run does:
   `hydradb verify` until every item is terminal.
 - Runs the scenarios in `live/test_live.py`. Each reads back through the CLI what was
   written through it and compares it whole, in `-o json` and in the human output.
+- Runs the access-control scenarios in `live/test_acl.py` (see below).
 - Deletes every database it created, also when tests fail, and fails if one is left behind.
 
 Run it:
@@ -53,6 +54,23 @@ The run prints a scenario summary, appends it to `GITHUB_STEP_SUMMARY` when that
 and writes the results file when `HYDRADB_E2E_RESULTS` is set. The API key is redacted from
 every failure report.
 
+### Access control
+
+The seed ingests the `ACL_ITEMS` in `live/conftest.py` through the CLI: an item left with no
+ACL, one made public, one restricted to `user_email:alice@e2e.hydradb.test`, one made private,
+one that a scenario flips, and two memories. The CLI has no command that sets an ACL
+(F-cli-acl-1), so the harness then sets each one with `PATCH /context/{id}/metadata` and waits
+until the API, read directly, answers with it. Every read in `live/test_acl.py` goes through
+the CLI.
+
+Each `acl.<read>.<reader>` scenario runs one command that takes `--acl` as one reader (Alice,
+Bob, `__public__`, no `--acl`, and Alice's bare email; the deprecated aliases as Alice and
+Bob), asserts by item id which items it sees against the `VISIBLE` table, and fails if the
+marker, title or id of an item hidden from that reader appears anywhere in the output. The
+other scenarios check that a denied inspect is a plain not found, that query output carries
+no hidden text in either output mode, and that changing an ACL takes effect. The CLI reads no
+default principal list from its environment or config file, so there is no scenario for one.
+
 ## Tier 2: simulated
 
 The simulated tier runs in the default `pytest` run, offline, in about 20 seconds.
@@ -73,6 +91,8 @@ from staging in `sim/fixtures.json`.
 - That the JSON output of each read carries the recorded payload unchanged, including the
   connector metadata.
 - That every write sends only keys the API accepts, and every flag the user passed.
+- That every command that takes `--acl` sends the principals exactly as given, as JSON `acl`
+  on a body or the `acl` query parameter on a GET, and sends none when `--acl` is absent.
 
 ## Completeness
 
