@@ -59,7 +59,11 @@ MODES = ("json", "human")
 BUDGET_SECONDS = 30.0
 MAX_READ_ATTEMPTS = 3
 # Shorter than the simulator's SLOW_SECONDS, so a slow cell fails on the timeout.
-TIMEOUT_SECONDS = "1"
+# Only the slow cells need a short client timeout. Every other cell gets room
+# for a loaded CI runner: at 1 second, an answer the simulator sent at once
+# still timed out there.
+SLOW_TIMEOUT_SECONDS = "1"
+TIMEOUT_SECONDS = "20"
 
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
@@ -113,7 +117,7 @@ def matrix(sim) -> dict[tuple[str, str, str], Cell]:
             "HYDRADB_API_KEY": API_KEY,
             "HYDRADB_BASE_URL": sim.base_url(run_id, Plan(result)),
             "HYDRADB_DATABASE": DATABASE,
-            "HYDRADB_TIMEOUT_SECONDS": TIMEOUT_SECONDS,
+            "HYDRADB_TIMEOUT_SECONDS": SLOW_TIMEOUT_SECONDS if result == "slow" else TIMEOUT_SECONDS,
         }
         argv = ["-o", "json", *FAMILIES[family].argv] if mode == "json" else list(FAMILIES[family].argv)
         run = run_cli(argv, home=home, env=env, timeout=120)
