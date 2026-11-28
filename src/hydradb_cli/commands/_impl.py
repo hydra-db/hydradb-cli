@@ -507,6 +507,9 @@ def do_list(
             footer_parts.append(f"Next page: --page {current + 1}")
         if footer_parts:
             parts.append(Text("  " + "  |  ".join(footer_parts), style="dim"))
+        hidden = sum(1 for item in items if item.get("metadata") or item.get("additional_metadata"))
+        if hidden:
+            parts.append(Text(f"  {hidden} item(s) have metadata hidden here; -o json shows it.", style="dim"))
         return Group(*parts)
 
     print_result(result, fmt)

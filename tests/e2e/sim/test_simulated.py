@@ -249,7 +249,6 @@ def test_list_human_shows_every_item(ok):
         assert source["id"] in run.stdout and source["title"] in run.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-4")
 def test_list_human_shows_connector_metadata_or_says_it_is_hidden(ok):
     run, _ = ok("list", "--kind", "knowledge")
     shown = all(key in run.stdout for key in _data("list.ok")["sources"][1]["additional_metadata"])

@@ -167,7 +167,7 @@ def test_list_additional_metadata_round_trip(world: World):
     assert sources["e2e-wide"]["additional_metadata"] == CONNECTOR_METADATA
 
 
-@scenario("list.additional_metadata.human", "list", finding="F-cli-4")
+@scenario("list.additional_metadata.human", "list")
 def test_list_additional_metadata_human(world: World):
     human = _ok(world.cli("list", "--kind", "knowledge", "--page-size", "100"))
     shown = all(key in human.stdout for key in CONNECTOR_METADATA)
