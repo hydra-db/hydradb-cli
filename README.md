@@ -394,7 +394,7 @@ hydradb graph query "MATCH (p:Person) RETURN p.name AS name ORDER BY name"
 hydradb graph query "MATCH (p:Person {name: \$n})-[:KNOWS*1..3]->(f:Person) RETURN DISTINCT f.name AS name" \
   --param n=Alice
 
-# Bulk import: --key must hold an integer. It becomes the node id.
+# Bulk import: the --key value becomes the node id. Use whole numbers.
 hydradb graph load people.json --label Person --key ext_id
 
 # JSON out — the rows verbatim, so jq works directly
@@ -406,7 +406,7 @@ A collection is created by its first write, so there is no create-collection com
 **Supported Cypher.** HydraDB is moving graph collections to an engine that supports the
 subset of openCypher below. The server refuses other queries with a 400 error before it
 changes anything. A deployment that has not moved yet runs the previous engine. It accepts
-more Cypher and refuses `EXISTS { ... }`, and the ends of a `CREATE` or `MERGE` edge
+more Cypher and string ids, and refuses `EXISTS { ... }`, and the ends of a `CREATE` or `MERGE` edge
 pattern become new nodes there rather than matching existing ids. `graph load` works on
 both.
 
@@ -462,10 +462,12 @@ pre-rejection of unsupported constructs. Your query is sent verbatim and the ser
 rules on it.
 
 The request cap and the `graph load` rules *are* checked locally: the label, the key and
-every property name must be identifiers, every `--key` value must be a non-negative
-integer, every row must have the same fields, and every value must be a string, boolean,
-integer or finite number (not null, a list or an object). A row whose `id` field differs from `--key` gets a warning: the node id
-is the `--key` value.
+every property name must be identifiers, every row must have a `--key` value that is not
+null, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit
+range. A row whose `id` field differs from `--key` gets a warning: the node id is the
+`--key` value. A `--key` value that is not a non-negative integer is sent: the previous
+engine stores it, and the newer engine refuses the load with a hint that it needs
+whole-number ids.
 
 Requests are capped at 256 KiB (enforced locally, before upload) and large result sets
 are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $limit`.
