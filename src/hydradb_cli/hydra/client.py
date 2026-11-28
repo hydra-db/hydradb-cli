@@ -155,6 +155,15 @@ class _Resource:
         except (ApiError, ParsingError, httpx.HTTPError) as exc:
             raise translate_sdk_error(exc) from exc
 
+    def _invoke_write(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """:meth:`_invoke` for a write, sent once.
+
+        The SDK retries a 5xx, 408, 409 or 429 up to twice. For a write, a 5xx
+        leaves the outcome unknown: the first attempt may have been applied,
+        so a retry can apply it again. The caller sees the error and decides.
+        """
+        return self._invoke(fn, *args, request_options={"max_retries": 0}, **kwargs)
+
 
 class _Databases(_Resource):
     """Database-scoped operations (was the ``tenant`` group)."""
@@ -167,7 +176,7 @@ class _Databases(_Resource):
         is_embeddings_tenant: bool | None = None,
         database_metadata_schema: Any | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.databases.create,
             database=database,
             embeddings_dimension=embeddings_dimension,
@@ -177,7 +186,7 @@ class _Databases(_Resource):
         return _unwrap(resp)
 
     def delete(self, *, database: str) -> dict:
-        resp = self._invoke(self._w._sdk.databases.delete, database=database)
+        resp = self._invoke_write(self._w._sdk.databases.delete, database=database)
         return _unwrap(resp)
 
     def list(self) -> dict:
@@ -371,7 +380,7 @@ class _Context(_Resource):
                 item["title"] = title
             app_knowledge = json.dumps([item])
 
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.context.ingest,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
@@ -475,7 +484,7 @@ class _Context(_Resource):
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.context.delete,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
@@ -852,7 +861,7 @@ class _Connectors(_Resource):
         auth_type: str | None = None,
         sync_interval_seconds: int | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create,
             provider=provider,
             name=name,
@@ -866,7 +875,7 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def delete(self, connector_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete, connector_id)
         return _unwrap(resp)
 
     def discover(self, connector_id: str, *, cursor: str | None = None, limit: int | None = None) -> dict:
@@ -882,7 +891,7 @@ class _Connectors(_Resource):
         lookback_days: int | None = None,
     ) -> dict:
         """Activate resources and set sync options."""
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.configure,
             connector_id,
             resources=resources,
@@ -907,7 +916,7 @@ class _Connectors(_Resource):
         display_name: str | None = None,
         collection_override: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create_resource,
             connector_id,
             resource_id=resource_id,
@@ -918,12 +927,12 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def remove_resource(self, connector_id: str, resource_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
         return _unwrap(resp)
 
     def sync(self, connector_id: str) -> dict:
         """Trigger an on-demand sync cycle."""
-        resp = self._invoke(self._w._sdk.connectors.sync, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.sync, connector_id)
         return _unwrap(resp)
 
     # The SDK generates this method's name from the endpoint's summary text, so
@@ -942,7 +951,7 @@ class _Connectors(_Resource):
         for name in self._ROTATE_SDK_NAMES:
             fn = getattr(self._w._sdk.connectors, name, None)
             if fn is not None:
-                resp = self._invoke(fn, connector_id, request=credentials)
+                resp = self._invoke_write(fn, connector_id, request=credentials)
                 return _unwrap(resp)
         # A rename we have not seen. Say so plainly instead of failing with a
         # bare AttributeError from somewhere inside the generated client.

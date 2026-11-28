@@ -59,13 +59,10 @@ MAX_READ_ATTEMPTS = 3
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
 # cells into strict expected failures: the marker must come off when the bug is fixed.
-F_WRITE_RETRIED = "F-cli-6"
 F_NO_TIMEOUT = "F-cli-8"
 
 
 def _known(check: str, family: str, result: str, mode: str) -> str | None:
-    if check == "sent_once" and result == "500" and family in ("ingest", "delete", "databases"):
-        return F_WRITE_RETRIED
     if check in ("reported", "json_error", "budget") and result == "slow":
         return F_NO_TIMEOUT
     return None
