@@ -58,17 +58,18 @@ every failure report.
 
 The seed ingests the `ACL_ITEMS` in `live/conftest.py` through the CLI: an item left with no
 ACL, one made public, one restricted to `user_email:alice@e2e.hydradb.test`, one made private,
-one that a scenario flips, and two memories. The CLI has no command that sets an ACL
-(F-cli-acl-1), so the harness then sets each one with `PATCH /context/{id}/metadata` and waits
-until the API, read directly, answers with it. Every read in `live/test_acl.py` goes through
-the CLI.
+one that a scenario flips, and two memories. It then sets each ACL with `hydradb update` (with
+`--acl`, `--private` and `--public`, and no `--collection`) and waits until the API, read
+directly, answers with it. Every read in `live/test_acl.py` goes through the CLI.
 
 Each `acl.<read>.<reader>` scenario runs one command that takes `--acl` as one reader (Alice,
 Bob, `__public__`, no `--acl`, and Alice's bare email; the deprecated aliases as Alice and
 Bob), asserts by item id which items it sees against the `VISIBLE` table, and fails if the
 marker, title or id of an item hidden from that reader appears anywhere in the output. The
 other scenarios check that a denied inspect is a plain not found, that query output carries
-no hidden text in either output mode, and that changing an ACL takes effect. The CLI reads no
+no hidden text in either output mode, that changing an ACL takes effect, and that
+`ingest --acl` and `update` set the ACL they were given (`acl.write.ingest`,
+`acl.write.update`). The CLI reads no
 default principal list from its environment or config file, so there is no scenario for one.
 
 ## Tier 2: simulated
@@ -93,6 +94,8 @@ from staging in `sim/fixtures.json`.
 - That every write sends only keys the API accepts, and every flag the user passed.
 - That every command that takes `--acl` sends the principals exactly as given, as JSON `acl`
   on a body or the `acl` query parameter on a GET, and sends none when `--acl` is absent.
+- That `update` sends the whole list once, in the body, finds the default collection from
+  the item's listed row, and that `ingest` refuses `--acl` on a memory or a file.
 
 ## Completeness
 

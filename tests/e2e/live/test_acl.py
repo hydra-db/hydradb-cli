@@ -1,8 +1,7 @@
 """Tier 1 access control: every read that takes ``--acl`` answers only with what its principals may see.
 
-The ``world`` fixture seeds ``ACL_ITEMS`` through the CLI and then sets their ACLs through
-the harness, because the CLI has no command that sets one (F-cli-acl-1). Every read below
-goes through the CLI. Each cell of the read x reader matrix asserts by item id which items
+The ``world`` fixture seeds ``ACL_ITEMS`` and sets their ACLs through the CLI (``ingest``,
+then ``update``). Every read below goes through the CLI. Each cell of the read x reader matrix asserts by item id which items
 the reader sees, and that no item hidden from the reader shows up anywhere in the output.
 """
 
@@ -15,7 +14,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.e2e.harness import HarnessApi, Run
+from tests.e2e.harness import Run
 from tests.e2e.live.conftest import (
     ACL_CLI_WRITE,
     ACL_ITEMS,
@@ -199,18 +198,15 @@ def _settle(world: World, item: AclItem, principals: list[str], visible: bool) -
         time.sleep(3)
 
 
-@scenario("acl.change.takes_effect", "list", "inspect", "query")
+@scenario("acl.change.takes_effect", "update", "list", "inspect", "query")
 def test_acl_change_takes_effect(world: World):
     item = ACL_ITEMS["flip"]
-    api = HarnessApi(world.cfg.base_url, world.cfg.api_key)
-    listed = _sources(_ok(world.cli_json("list", "--kind", "knowledge", "--page-size", "100")))
-    collection = listed[item.id]["collection"]
     assert _sees(world, item, [BOB]) == dict.fromkeys(("list", "inspect", "query"), False)
     try:
-        assert api.set_acl(world.database, collection, item.id, ["__public__"]).status_code == 200
+        _ok(world.cli_json("update", item.id, "--public"))
         assert _settle(world, item, [BOB], visible=True) == dict.fromkeys(("list", "inspect", "query"), True)
     finally:
-        assert api.set_acl(world.database, collection, item.id, item.acl).status_code == 200
+        _ok(world.cli_json("update", item.id, *_acl_flags(item.acl)))
     assert _settle(world, item, [BOB], visible=False) == dict.fromkeys(("list", "inspect", "query"), False)
 
 

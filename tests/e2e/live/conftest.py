@@ -221,21 +221,25 @@ def _seed(world: World) -> None:
     _restrict(world, api)
 
 
-def _restrict(world: World, api: HarnessApi) -> None:
-    """Set each ACL item's own ACL, then wait until the API answers with it and has built relations.
+def _update_flags(acl: list[str]) -> list[str]:
+    """The `hydradb update` flags that set ``acl``, using each of the CLI's three spellings."""
+    if not acl:
+        return ["--private"]
+    if acl == ["__public__"]:
+        return ["--public"]
+    return [arg for p in acl for arg in ("--acl", p)]
 
-    The ACL goes through the harness because the CLI cannot set one (F-cli-acl-1). The wait
+
+def _restrict(world: World, api: HarnessApi) -> None:
+    """Set each ACL item's own ACL with `hydradb update`, then wait until the API answers with it and has built relations.
+
+    No `--collection` is passed, so the CLI finds each item's collection itself. The wait
     reads the API directly, so a CLI that drops ``--acl`` fails the scenarios, not the seed.
     """
-    collections: dict[str, str] = {}
-    for kind in ("knowledge", "memory"):
-        body = world.cli_json("list", "--kind", kind, "--page-size", "100").json()
-        for s in body.get("sources") or body.get("user_memories") or []:
-            collections[s.get("id") or s.get("memory_id")] = s["collection"]
     for item in ACL_ITEMS.values():
         if item.acl is not None:
-            resp = api.set_acl(world.database, collections[item.id], item.id, item.acl)
-            assert resp.status_code == 200 and resp.json()["data"]["acl_updated"] is True, resp.text
+            run = world.cli_json("update", item.id, *_update_flags(item.acl))
+            assert run.code == 0 and run.json()["acl_updated"] is True, run.describe()
     hidden = {item.id for item in ACL_ITEMS.values() if item.acl is not None and "__public__" not in item.acl}
     # Staging builds relations for these short texts only when their ACL is set, so only those are awaited.
     knowledge = [item.id for item in ACL_ITEMS.values() if item.kind == "knowledge" and item.acl is not None]
