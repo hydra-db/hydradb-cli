@@ -46,6 +46,12 @@
 
 - **`HYDRADB_GRAPH_COLLECTION`** sets the default graph collection (default `default`). It deliberately does not fall back to `HYDRADB_COLLECTION`: a context collection names a memory/knowledge partition and means nothing to a graph, so inheriting it would silently point Cypher at a collection you never chose.
 
+### Changed
+
+- **`hydradb graph` now documents the Cypher that HydraDB graph collections support (ENG-3448).** Graph collections are moving to a graph engine that supports a subset of openCypher, and `graph load` works on it and on the previous engine. Nodes use integer `id` properties. Writes are a `CREATE` of one node with an integer `id`, one-hop edge patterns, or a batched node upsert (`UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name`). `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath` and untyped relationships are refused. The README and `graph query --help` list the supported and refused shapes.
+
+  `graph load` now builds the supported upsert shape: `MERGE (n {id: row.<key>}) SET n:<Label>, n.<prop> = row.<prop>, ...`. The old `MERGE (n:<Label> {<key>: row.<key>}) SET n += row` is refused by the server. The `--key` value becomes the node id, so every row must have one that is not null. Every property name must be an identifier, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit range. All are checked before anything is sent, and the error names the row. A row whose `id` field differs from `--key` gets a warning. Anything else is sent and the server rules on it: the previous engine stores string ids, rows with different fields, null and lists, and the newer engine refuses them. When the server refuses a load whose `--key` values are not all non-negative integers, the error adds a hint that the graph engine needs whole-number ids and names those rows.
+
 ### Internal
 
 - `HydraDB.graph` is a hand-rolled `httpx` path rather than an SDK call: the pinned `hydradb-sdk==2.1.2` exposes `context`, `databases`, `connectors` and `webhooks` and has no `byog` resource, so those endpoints are unreachable through it. It reuses the wrapper's existing envelope unwrapping and error translation and raises the same `HydraDBClientError`, so `handle_api_error` treats a BYOG failure exactly like an SDK one. When the SDK grows a `byog` resource, that one class is reimplemented over it and no caller changes. The exact SDK pin (CONTRACT S2 rule 1) is unaffected — there is no generated name to be insulated from yet.

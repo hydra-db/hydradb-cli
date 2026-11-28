@@ -508,9 +508,9 @@ def test_graph_database_lifecycle(world: World):
     _refused(world.cli_json("graph", "collections", "-d", name, database=None), "not found")
 
 
-@scenario("graph.load", "graph load", finding="F-cli-3")
+@scenario("graph.load", "graph load")
 def test_graph_load(world: World, tmp_path: Path):
-    rows = [{"pid": "L1", "name": "Lin"}, {"pid": "L2", "name": "Mae"}]
+    rows = [{"pid": 1, "name": "Lin"}, {"pid": 2, "name": "Mae"}]
     data = tmp_path / "rows.json"
     data.write_text(json.dumps(rows))
     g = world.graph_database
@@ -518,10 +518,45 @@ def test_graph_load(world: World, tmp_path: Path):
         world.cli_json("graph", "load", str(data), "-l", "Loaded", "-k", "pid", "-d", g, "-c", "loaded", database=None)
     )
     assert loaded.json()["loaded"] == 2
-    back = world.cli_json(
-        "graph", "query", "MATCH (n:Loaded) RETURN n.pid AS pid ORDER BY pid", "-d", g, "-c", "loaded", database=None
+    cypher = "MATCH (n:Loaded) RETURN n.pid AS pid, n.name AS name ORDER BY pid"
+    back = world.cli_json("graph", "query", cypher, "-d", g, "-c", "loaded", database=None)
+    assert _ok(back).json() == rows
+
+
+@scenario("graph.load.string_key", "graph load")
+def test_graph_load_string_key(world: World, tmp_path: Path):
+    """A string-keyed load goes to the API, which decides.
+
+    The previous graph engine stores string ids and the newer one refuses them.
+    A one-row upsert with a string id, sent first, says which this API runs.
+    """
+    g = world.graph_database
+    upsert = "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:EngineProbe"
+    params = json.dumps({"rows": [{"id": "x"}]})
+    probe = world.cli_json("graph", "query", upsert, "--params-json", params, "-d", g, "-c", "probe", database=None)
+    assert "Traceback" not in probe.output, probe.describe()
+    rows = [{"pid": "S1", "name": "Sol"}, {"pid": "S2", "name": "Tam"}]
+    data = tmp_path / "rows.json"
+    data.write_text(json.dumps(rows))
+
+    run = world.cli_json(
+        "graph", "load", str(data), "-l", "Keyed", "-k", "pid", "-d", g, "-c", "string-keys", database=None
     )
-    assert _ok(back).json() == [{"pid": "L1"}, {"pid": "L2"}]
+    cypher = "MATCH (n:Keyed) RETURN n.pid AS pid, n.name AS name ORDER BY pid"
+    back = _ok(world.cli_json("graph", "query", cypher, "-d", g, "-c", "string-keys", database=None)).json()
+    if probe.code == 0:
+        assert _ok(run).json() == {"loaded": 2, "batches": 1, "label": "Keyed", "key": "pid"}
+        assert back == rows
+    else:
+        _refused(probe, "HTTP 400", "non-negative integer")
+        _refused(
+            run,
+            "HTTP 400",
+            "field pid must be a non-negative integer",
+            "This graph engine needs whole-number ids",
+            "Other values at row index: 0, 1.",
+        )
+        assert back == []
 
 
 # ── connectors (read for real; writes only against a connector that does not exist) ──

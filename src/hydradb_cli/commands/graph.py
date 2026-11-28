@@ -1,4 +1,4 @@
-"""Graph (BYOG) commands — full Cypher over graph collections you own.
+"""Graph (BYOG) commands — Cypher over graph collections you own.
 
 ``hydradb graph query|collections|load``, plus ``graph database`` and
 ``graph collection`` for lifecycle management.
@@ -12,6 +12,7 @@ memories. See https://docs.hydradb.com/essentials/v2/graph-collections-byog
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +40,9 @@ from hydradb_cli.utils.common import get_wrapper, handle_api_error
 
 app = typer.Typer(
     help=(
-        "[bold]Graph[/bold] (BYOG) — full Cypher over graph collections you own.\n\n"
+        "[bold]Graph[/bold] (BYOG) — Cypher over graph collections you own.\n\n"
+        "Nodes use integer ids, and writes use a small set of Cypher shapes. "
+        "See 'hydradb graph query --help'.\n\n"
         "A separate store from memories and knowledge: 'hydradb query' cannot see graph "
         "data, and 'hydradb graph query' cannot see memories."
     ),
@@ -152,10 +155,18 @@ def query(
     Pass user data through --param rather than building it into the query
     string: parameters are bound safely and keep query plans cacheable.
 
-    Your query is sent verbatim. HydraDB rejects procedure calls (CALL db.*,
-    CALL apoc.*) and LOAD CSV before executing anything, so a rejected query
-    changes nothing and the server explains why. Note that EXPLAIN and PROFILE
-    EXECUTE the query rather than planning it.
+    Your query is sent verbatim. The server refuses a query it does not
+    support with a 400 error, before it changes anything.
+
+    Writes: every node needs an integer id property. Use one-hop edge
+    patterns, such as CREATE (:Person {id: 1})-[:KNOWS]->(:Person {id: 2}).
+    Upsert nodes with UNWIND $rows AS row MERGE (n {id: row.id})
+    SET n:Person, n.name = row.name (one label, set with SET). A node without
+    an integer id, CREATE ... RETURN, SET n = $map, SET n += $map and FOREACH
+    are refused.
+
+    Reads: nodes(), relationships(), startNode(), endNode(), shortestPath and
+    untyped relationships such as (a)--(b) are refused.
     """
     _validate_collection(collection)
 
@@ -198,8 +209,8 @@ def collections(
 ) -> None:
     """List the graph collections in a graph database.
 
-    Each collection is an independent graph. Collections auto-create on their
-    first write, so a name missing here has simply never been written to.
+    Each collection is an independent graph. A collection is created by its
+    first write, so a name missing here has never been written to.
     """
     wrapper = get_wrapper()
     names = _execute("Listing collections...", lambda: wrapper.graph.collections(database=database))
@@ -218,11 +229,50 @@ def collections(
     console.print(make_table("Collection", rows=[[name] for name in names]))
 
 
+def _unsupported_value(value: Any) -> str:
+    """Describe a row value that every graph engine refuses or changes, or return ''.
+
+    Every engine refuses an object and a value that is not a finite number,
+    and stores an integer outside the 64-bit range as a different number.
+    Anything else is sent: the previous engine stores null and lists, which
+    the newer engine refuses itself.
+    """
+    if isinstance(value, dict):
+        return "a JSON object"
+    if isinstance(value, float) and not math.isfinite(value):
+        return "not a finite number"
+    if isinstance(value, int) and not -(2**63) <= value < 2**63:
+        return "an integer outside the 64-bit range"
+    return ""
+
+
+def _is_whole_number_id(value: Any) -> bool:
+    """Whether the newer graph engine accepts the value as a node id."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _whole_number_hint(batch: list[dict], key: str, start: int) -> str | None:
+    """Explain a refused batch whose --key values are not all whole numbers."""
+    not_whole = [start + i for i, row in enumerate(batch) if not _is_whole_number_id(row[key])]
+    if not not_whole:
+        return None
+    shown = ", ".join(str(i) for i in not_whole[:5])
+    hint = (
+        f"This graph engine needs whole-number ids: every '{key}' value must be a non-negative "
+        f"integer. Other values at row index: {shown}{' ...' if len(not_whole) > 5 else ''}."
+    )
+    if start:
+        hint += f" The first {start} row(s) were loaded."
+    return hint
+
+
 @app.command(name="load")
 def load(
     file: Path = typer.Argument(help="JSON file: an array of row objects."),
-    label: str = typer.Option(..., "--label", "-l", help="Node label to MERGE, e.g. Person."),
-    key: str = typer.Option(..., "--key", "-k", help="Property to MERGE on. Must be unique per row."),
+    label: str = typer.Option(..., "--label", "-l", help="Node label to set, e.g. Person. One label per node."),
+    key: str = typer.Option(
+        ..., "--key", "-k", help="Property that becomes the node id. Must be unique per row. Use whole numbers."
+    ),
     chunk: int = typer.Option(500, "--chunk", min=1, help="Rows per request."),
     database: str | None = typer.Option(None, "--database", "-d", help="Graph database. Uses the default if unset."),
     collection: str | None = typer.Option(None, "--collection", "-c", help="Graph collection."),
@@ -230,9 +280,13 @@ def load(
     """Bulk-load rows from a JSON file into a graph collection.
 
     Chunks the file into batches that fit inside the 256 KiB request cap and
-    the 30s write budget, and MERGEs on a key you own so a load that fails
-    part-way is safe to re-run — a bare CREATE would duplicate every row in an
-    already-applied chunk.
+    the 30s write budget. Each row becomes one node. The --key value becomes
+    the node id. The newer graph engine needs it to be a non-negative integer,
+    and refuses the load otherwise. The load MERGEs on that id, so you can run
+    a load again after it fails part-way.
+
+    No value may be an object, a NaN or infinity, or an integer outside the
+    64-bit range. The command checks the whole file before it sends a row.
     """
     _validate_collection(collection)
 
@@ -247,11 +301,11 @@ def load(
     if not rows:
         print_error(f"{file} contains no rows.")
 
-    missing = [i for i, row in enumerate(rows) if not isinstance(row, dict) or key not in row]
+    missing = [i for i, row in enumerate(rows) if not isinstance(row, dict) or row.get(key) is None]
     if missing:
         shown = ", ".join(str(i) for i in missing[:5])
         print_error(
-            f"Every row must be an object containing the merge key '{key}'. "
+            f"Every row must be an object with a non-null value for the merge key '{key}'. "
             f"Missing at row index: {shown}{' ...' if len(missing) > 5 else ''}. Nothing was loaded."
         )
 
@@ -273,8 +327,53 @@ def load(
             "underscores only, starting with a letter or underscore."
         )
 
+    for i, row in enumerate(rows):
+        for name, value in row.items():
+            problem = _unsupported_value(value)
+            if problem:
+                print_error(
+                    f"Row index {i}, field '{name}': the value is {problem}, which no graph engine "
+                    "stores as sent. Flatten an object, or store it as a JSON string. Nothing was loaded."
+                )
+
+    # The node id comes from --key. A separate `id` field in the file is not
+    # loaded, so say so when it disagrees with the key.
+    if key != "id":
+        # type() as well as value: in Python True == 1, but they are different ids.
+        differs = [
+            i
+            for i, row in enumerate(rows)
+            if "id" in row and (type(row["id"]) is not type(row[key]) or row["id"] != row[key])
+        ]
+        if differs:
+            shown = ", ".join(str(i) for i in differs[:5])
+            message = (
+                f"Row index {shown}{' ...' if len(differs) > 5 else ''}: the 'id' field differs from "
+                f"'{key}'. The node id is the '{key}' value. The 'id' field is not loaded."
+            )
+            if get_output_format() == "json":
+                # JSON mode keeps stdout for the result; the warning goes to stderr.
+                typer.echo(f"warning: {message}", err=True)
+            else:
+                print_warning(message)
+
+    # Every property name is written into the query text, so each one must be
+    # a bare identifier, like the label and the key. Rows may differ in their
+    # fields, so take every field any row has.
+    properties: list[str] = [name for name in dict.fromkeys(f for row in rows for f in row) if name != "id"]
+    bad = [name for name in properties if not CYPHER_IDENTIFIER.match(name)]
+    if bad:
+        print_error(
+            f"Invalid property name(s): {', '.join(bad[:5])}. A Cypher property name must be "
+            "letters, digits and underscores only, starting with a letter or underscore. Nothing was loaded."
+        )
+
     wrapper = get_wrapper()
-    cypher = f"UNWIND $rows AS row MERGE (n:{label} {{{key}: row.{key}}}) SET n += row"
+    # The node upsert shape HydraDB accepts: MERGE on the integer id with no
+    # label, then set exactly one label and each property by name. HydraDB
+    # refuses a label inside MERGE and `SET n += row`.
+    assignments = "".join(f", n.{name} = row.{name}" for name in properties)
+    cypher = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:{label}{assignments}"
 
     batches = [rows[i : i + chunk] for i in range(0, len(rows), chunk)]
     oversized = [
@@ -298,12 +397,11 @@ def load(
 
     loaded = 0
     for index, batch in enumerate(batches, 1):
-        _execute(
-            f"Loading batch {index}/{len(batches)}...",
-            lambda b=batch: wrapper.graph.query(
-                query=cypher, params={"rows": b}, database=database, collection=collection
-            ),
-        )
+        try:
+            with spinner(f"Loading batch {index}/{len(batches)}..."):
+                wrapper.graph.query(query=cypher, params={"rows": batch}, database=database, collection=collection)
+        except HydraDBClientError as e:
+            handle_api_error(e, hint=_whole_number_hint(batch, key, loaded) if e.status_code == 400 else None)
         loaded += len(batch)
 
     if get_output_format() == "json":
@@ -369,7 +467,13 @@ def collection_delete(
     database: str | None = typer.Option(None, "--database", "-d", help="Graph database. Uses the default if unset."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip the confirmation prompt."),
 ) -> None:
-    """Drop one graph collection and all its data. Irreversible, and idempotent."""
+    """Drop one graph collection and all its data. Irreversible.
+
+    The collection leaves the list when the delete succeeds. A very large
+    collection can need a retry: the command fails, and the next run continues
+    where it stopped. The storage is retained. Do not write to the collection
+    while the delete runs: a write at the same time can survive the delete.
+    """
     _validate_collection(collection)
     if not yes:
         typer.confirm(f"Drop graph collection '{collection}' and all its data? This cannot be undone.", abort=True)
