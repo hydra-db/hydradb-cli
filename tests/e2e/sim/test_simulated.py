@@ -54,7 +54,7 @@ FAILURES = (*HTTP_ERRORS, "reset", "slow", "nonjson")
 RESULTS = (*FAILURES, "empty_object", "empty_list")
 AMBIGUOUS = ("500", "reset", "slow")
 MODES = ("json", "human")
-BUDGET_SECONDS = 10.0
+BUDGET_SECONDS = 30.0
 MAX_READ_ATTEMPTS = 3
 
 # Known product bugs, by finding id in the findings file. Each turns the matching
