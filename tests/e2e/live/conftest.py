@@ -88,7 +88,7 @@ ACL_ITEMS: dict[str, AclItem] = {
         AclItem("e2e-acl-mem-alice", "memory", "Acl restricted memory", "Alice keeps her bicycle in the vermilion shed. Tag otter-6642.", "otter-6642", "bicycle vermilion shed", [ALICE]),
     )
 }  # fmt: skip
-# Seeded with `ingest --acl`, which the CLI does not have (F-cli-acl-1). Never ingested until it does.
+# Seeded with `ingest --acl`; `acl.write.ingest` reads it back as Alice and as Bob.
 ACL_CLI_WRITE = AclItem("e2e-acl-cli", "knowledge", "Acl cli note", "The ochre kiln fires at noon. Stamp tapir-9014.", "tapir-9014", "ochre kiln fires noon", [ALICE])  # fmt: skip
 # Seeded unrestricted; `acl.write.update` sets its ACL with `hydradb update`.
 ACL_UPDATE_WRITE = AclItem("e2e-acl-update", "knowledge", "Acl update note", "The russet windmill turns at dusk. Token civet-6083.", "civet-6083", "russet windmill turns dusk", None)  # fmt: skip

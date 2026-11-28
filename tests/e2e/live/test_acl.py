@@ -214,7 +214,7 @@ def test_acl_change_takes_effect(world: World):
     assert _settle(world, item, [BOB], visible=False) == dict.fromkeys(("list", "inspect", "query"), False)
 
 
-@scenario("acl.write.ingest", "ingest", finding="F-cli-acl-1")
+@scenario("acl.write.ingest", "ingest")
 def test_ingest_sets_the_acl_it_was_given(world: World):
     _ok(world.seeds["acl.cli"])
     flags = {name: _acl_flags(READERS[name]) for name in ("alice", "bob")}

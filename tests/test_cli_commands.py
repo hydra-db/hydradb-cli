@@ -284,6 +284,47 @@ class TestIngest:
             result = runner.invoke(app, ["ingest", str(f), "--no-infer"])
         assert result.exit_code != 0
 
+    def test_ingest_knowledge_text_sends_every_acl_principal(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"results": [{"id": "k1"}]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(
+                app,
+                ["ingest", "--kind", "knowledge", "--text", "notes", "--acl", "alice@corp.com", "--acl", "__public__"],
+            )
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_args.kwargs["acl"] == ["alice@corp.com", "__public__"]
+
+    def test_ingest_knowledge_text_without_acl_sends_none(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"results": [{"id": "k1"}]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--kind", "knowledge", "--text", "notes"])
+        assert result.exit_code == 0
+        assert w.context.ingest.call_args.kwargs["acl"] is None
+
+    def test_ingest_refuses_acl_on_a_memory(self):
+        """A memory item has no ACL field: the API would store it unrestricted."""
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", "hi", "--acl", "alice@corp.com"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "--acl" in result.output and "hydradb update" in result.output
+        w.context.ingest.assert_not_called()
+
+    @pytest.mark.parametrize("kind", [[], ["--kind", "knowledge"]])
+    def test_ingest_refuses_acl_on_a_file(self, tmp_path, kind):
+        _auth()
+        f = tmp_path / "a.txt"
+        f.write_text("aaa")
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", str(f), *kind, "--acl", "alice@corp.com"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "--acl" in result.output and "hydradb update" in result.output
+        w.context.ingest_many.assert_not_called()
+
 
 _UPDATED = {"id": "k1", "collection": "c1", "updated": True, "acl_updated": True, "additional_metadata_keys": []}
 

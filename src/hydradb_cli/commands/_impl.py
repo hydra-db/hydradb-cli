@@ -332,6 +332,7 @@ def do_ingest_knowledge_text(
     source_id: str | None = None,
     infer: bool = True,
     upsert: bool | None = None,
+    acl: list[str] | None = None,
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
@@ -348,6 +349,7 @@ def do_ingest_knowledge_text(
             source_id=source_id,
             infer=infer,
             upsert=upsert,
+            acl=acl,
             database=tid,
             collection=stid,
         ),

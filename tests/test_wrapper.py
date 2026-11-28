@@ -164,6 +164,29 @@ class TestIngest:
         assert result["success_count"] == 2
         assert len(result["results"]) == 2
 
+    def test_ingest_knowledge_text_sends_the_acl_on_the_item(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1", acl=["alice@corp.com", "__public__"])
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item["acl"] == ["alice@corp.com", "__public__"]
+
+    def test_ingest_knowledge_text_without_acl_omits_it(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1")
+        assert "acl" not in json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"kind": "memory", "text": "x"}, {"kind": "knowledge", "documents": ("a.txt", b"a", None)}]
+    )
+    def test_ingest_refuses_an_acl_the_form_cannot_carry(self, kwargs):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        with pytest.raises(ValueError, match="knowledge text"):
+            w.context.ingest(acl=["alice@corp.com"], **kwargs)
+        assert "request" not in captured
+
 
 class TestUpdate:
     def test_update_patches_the_metadata_route_with_the_whole_acl(self):

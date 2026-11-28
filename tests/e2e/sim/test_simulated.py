@@ -486,7 +486,6 @@ def test_read_without_acl_sends_no_principals(ok, argv):
     assert requests and all(_acl_sent(r) is None for r in requests), [(r.path, _acl_sent(r)) for r in requests]
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-acl-1")
 def test_ingest_sends_the_whole_acl_once(ok):
     run, requests = ok(
         "ingest", "--kind", "knowledge", "--text", "ledger text", "--source-id", "k1",
@@ -497,6 +496,16 @@ def test_ingest_sends_the_whole_acl_once(ok):
     _check_ingest(req)
     (item,) = json.loads(req.body["app_knowledge"])
     assert item["acl"] == PRINCIPALS
+
+
+@pytest.mark.parametrize("files", [False, True], ids=["memory", "file"])
+def test_ingest_refuses_an_acl_the_api_would_drop_or_refuse(ok, tmp_path, files):
+    note = tmp_path / "note.md"
+    note.write_text("# note")
+    target = [str(note)] if files else ["--text", "Grace prefers tabs."]
+    run, requests = ok("-o", "json", "ingest", *target, "--acl", PRINCIPALS[0])
+    assert run.code != 0 and not requests, run.describe()
+    assert "--acl" in run.json()["error"] and "hydradb update" in run.json()["error"], run.describe()
 
 
 # ── update: the whole access list, once, in the body ─────────────────────────
