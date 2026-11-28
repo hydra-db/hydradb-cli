@@ -284,26 +284,28 @@ class _Context(_Resource):
                 }.items()
                 if value is not None
             }
-            result = self._w._raw_post("/query", json_body=body)
-            return result if isinstance(result, dict) else {}
-
-        resp = self._invoke(
-            self._w._sdk.query,
-            type=kind,
-            query=query,
-            operator=operator,
-            max_results=max_results,
-            mode=mode,
-            alpha=alpha,
-            recency_bias=recency_bias,
-            graph_context=graph_context,
-            additional_context=additional_context,
-            query_by=query_by,
-            acl=acl,
-            database=database_name,
-            collection=collection_name,
-        )
-        data = _unwrap(resp)
+            resp = self._w._raw_post("/query", json_body=body)
+            data = _unwrap_payload(resp)
+        else:
+            resp = self._invoke(
+                self._w._sdk.query,
+                type=kind,
+                query=query,
+                operator=operator,
+                max_results=max_results,
+                mode=mode,
+                alpha=alpha,
+                recency_bias=recency_bias,
+                graph_context=graph_context,
+                additional_context=additional_context,
+                query_by=query_by,
+                acl=acl,
+                database=database_name,
+                collection=collection_name,
+            )
+            data = _unwrap(resp)
+        if not isinstance(data, dict):
+            return {}
         # Carry the request id into the payload rather than dropping it with
         # the rest of `meta`. It is additive -- /query's data has no
         # `request_id` of its own -- so the documented `--output json` shape
@@ -311,7 +313,7 @@ class _Context(_Resource):
         # by piping it. Without this the feedback command is unusable: nothing
         # else in the response identifies the query it would be about.
         request_id = _request_id_of(resp)
-        if request_id and isinstance(data, dict) and "request_id" not in data:
+        if request_id and "request_id" not in data:
             data["request_id"] = request_id
         return data
 
@@ -780,7 +782,7 @@ class _Feedback(_Resource):
         if metadata:
             body["metadata"] = metadata
 
-        return self._w._raw_post("/feedback", json_body=body)
+        return _unwrap_payload(self._w._raw_post("/feedback", json_body=body))
 
 
 class _Connectors(_Resource):
@@ -1016,8 +1018,9 @@ class HydraDB:
         """POST an endpoint the SDK cannot express, with the same error contract.
 
         The sibling of :meth:`_raw_get` (CONTRACT §2 rule 7). Same auth and
-        ``API-Version: 2`` headers, same shape-based unwrapping, same
-        translated error type, so a caller cannot tell it from an SDK call.
+        ``API-Version: 2`` headers and the same translated error type. It
+        returns the body with its envelope intact, because ``/query`` keeps the
+        request id in ``meta``; callers unwrap with :func:`_unwrap_payload`.
         """
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -1033,7 +1036,7 @@ class HydraDB:
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        return _unwrap_payload(_read_body(response))
+        return _read_body(response)
 
     def _require_database(self, database: str | None) -> str:
         db = database or self.default_database

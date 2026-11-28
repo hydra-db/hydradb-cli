@@ -261,7 +261,7 @@ def test_query_title_results(world: World):
     assert _chunk_ids(body) == {"e2e-k1"}
 
 
-@scenario("query.title.request_id", "query", finding="F-cli-1")
+@scenario("query.title.request_id", "query")
 def test_query_title_request_id(world: World):
     body = _ok(world.cli_json("query", "ledger", "--kind", "knowledge", "--title", "Zephyr ownership")).json()
     assert body.get("request_id"), body.keys()

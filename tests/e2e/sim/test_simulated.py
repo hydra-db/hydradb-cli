@@ -279,7 +279,6 @@ def test_query_json_keeps_chunks_and_the_request_id(ok):
     assert body["request_id"] == FIXTURES["query.ok"]["body"]["meta"]["request_id"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-1")
 def test_title_filtered_query_keeps_the_request_id(ok):
     run, _ = ok("-o", "json", "query", "zephyr", "--kind", "knowledge", "--title", "Zephyr ownership")
     assert run.json().get("request_id") == FIXTURES["query.ok"]["body"]["meta"]["request_id"], run.stdout
