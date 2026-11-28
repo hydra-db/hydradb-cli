@@ -88,8 +88,10 @@ ACL_ITEMS: dict[str, AclItem] = {
         AclItem("e2e-acl-mem-alice", "memory", "Acl restricted memory", "Alice keeps her bicycle in the vermilion shed. Tag otter-6642.", "otter-6642", "bicycle vermilion shed", [ALICE]),
     )
 }  # fmt: skip
-# Seeded with `ingest --acl`, which the CLI does not have (F-cli-acl-1). Never ingested until it does.
+# Seeded with `ingest --acl`; `acl.write.ingest` reads it back as Alice and as Bob.
 ACL_CLI_WRITE = AclItem("e2e-acl-cli", "knowledge", "Acl cli note", "The ochre kiln fires at noon. Stamp tapir-9014.", "tapir-9014", "ochre kiln fires noon", [ALICE])  # fmt: skip
+# Seeded unrestricted; `acl.write.update` sets its ACL with `hydradb update`.
+ACL_UPDATE_WRITE = AclItem("e2e-acl-update", "knowledge", "Acl update note", "The russet windmill turns at dusk. Token civet-6083.", "civet-6083", "russet windmill turns dusk", None)  # fmt: skip
 ACL_SETTLE_SECONDS = 120
 
 
@@ -139,6 +141,10 @@ def _seed_commands(home: Path) -> dict[str, list[str]]:
             ]
             for key, item in ACL_ITEMS.items()
         },
+        "acl.update": [
+            *j, "ingest", "--kind", "knowledge", "--text", ACL_UPDATE_WRITE.text, "--title", ACL_UPDATE_WRITE.title,
+            "--source-id", ACL_UPDATE_WRITE.id,
+        ],
         "acl.cli": [
             *j, "ingest", "--kind", "knowledge", "--text", ACL_CLI_WRITE.text, "--title", ACL_CLI_WRITE.title,
             "--source-id", ACL_CLI_WRITE.id, *[arg for p in ACL_CLI_WRITE.acl for arg in ("--acl", p)],
@@ -180,6 +186,7 @@ def _seed(world: World) -> None:
     world.ids = {"k1": "e2e-k1", "m1": "e2e-m1", "k2": "e2e-k2", "m2": "e2e-m2", "wide": "e2e-wide"}
     world.ids.update({n: f"e2e-{n}" for n in ("kdel", "kdel2", "mdel")})
     world.ids.update({f"acl.{key}": item.id for key, item in ACL_ITEMS.items()})
+    world.ids["acl.update"] = ACL_UPDATE_WRITE.id
     if world.seeds["acl.cli"].code == 0:
         world.ids["acl.cli"] = ACL_CLI_WRITE.id
     for name in ("f1", "f2"):
@@ -214,21 +221,25 @@ def _seed(world: World) -> None:
     _restrict(world, api)
 
 
-def _restrict(world: World, api: HarnessApi) -> None:
-    """Set each ACL item's own ACL, then wait until the API answers with it and has built relations.
+def _update_flags(acl: list[str]) -> list[str]:
+    """The `hydradb update` flags that set ``acl``, using each of the CLI's three spellings."""
+    if not acl:
+        return ["--private"]
+    if acl == ["__public__"]:
+        return ["--public"]
+    return [arg for p in acl for arg in ("--acl", p)]
 
-    The ACL goes through the harness because the CLI cannot set one (F-cli-acl-1). The wait
+
+def _restrict(world: World, api: HarnessApi) -> None:
+    """Set each ACL item's own ACL with `hydradb update`, then wait until the API answers with it and has built relations.
+
+    No `--collection` is passed, so the CLI finds each item's collection itself. The wait
     reads the API directly, so a CLI that drops ``--acl`` fails the scenarios, not the seed.
     """
-    collections: dict[str, str] = {}
-    for kind in ("knowledge", "memory"):
-        body = world.cli_json("list", "--kind", kind, "--page-size", "100").json()
-        for s in body.get("sources") or body.get("user_memories") or []:
-            collections[s.get("id") or s.get("memory_id")] = s["collection"]
     for item in ACL_ITEMS.values():
         if item.acl is not None:
-            resp = api.set_acl(world.database, collections[item.id], item.id, item.acl)
-            assert resp.status_code == 200 and resp.json()["data"]["acl_updated"] is True, resp.text
+            run = world.cli_json("update", item.id, *_update_flags(item.acl))
+            assert run.code == 0 and run.json()["acl_updated"] is True, run.describe()
     hidden = {item.id for item in ACL_ITEMS.values() if item.acl is not None and "__public__" not in item.acl}
     # Staging builds relations for these short texts only when their ACL is set, so only those are awaited.
     knowledge = [item.id for item in ACL_ITEMS.values() if item.kind == "knowledge" and item.acl is not None]

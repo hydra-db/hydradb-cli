@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.3 - 2026-11-28
+
+### Added
+
+- `hydradb update <id>` changes who can see an item, or merges into its additional metadata, with `PATCH /context/{id}/metadata` sent once. `--acl` (repeatable, spelled as on the read commands) replaces the whole access list, `--private` sends an empty list, which the API reads as private, and `--public` sends `__public__`. `--additional-metadata` takes a JSON object. The route needs the collection named, so without `--collection` the CLI reads the item's collection from its row in the default collection, as the MCP server's `hydradb_update` does.
+- `hydradb ingest --kind knowledge --text ... --acl <principal>` sets the item's access list at ingest. The API takes no access list for a memory, which it would store unrestricted, or for a file, whose metadata refuses the key, so `--acl` with either is rejected and the error says to use `hydradb update` after ingest.
+
+### Changed
+
+- **`hydradb graph` now documents the Cypher that HydraDB graph collections support (ENG-3448).** Graph collections are moving to a graph engine that supports a subset of openCypher, and `graph load` works on it and on the previous engine. Nodes use integer `id` properties. Writes are a `CREATE` of one node with an integer `id`, one-hop edge patterns, or a batched node upsert (`UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name`). `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath` and untyped relationships are refused. The README and `graph query --help` list the supported and refused shapes.
+
+  `graph load` now builds the supported upsert shape: `MERGE (n {id: row.<key>}) SET n:<Label>, n.<prop> = row.<prop>, ...`. The old `MERGE (n:<Label> {<key>: row.<key>}) SET n += row` is refused by the server. The `--key` value becomes the node id, so every row must have one that is not null. Every property name must be an identifier, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit range. All are checked before anything is sent, and the error names the row. A row whose `id` field differs from `--key` gets a warning. Anything else is sent and the server rules on it: the previous engine stores string ids, rows with different fields, null and lists, and the newer engine refuses them. When the server refuses a load whose `--key` values are not all non-negative integers, the error adds a hint that the graph engine needs whole-number ids and names those rows.
+
 ## 0.2.2 - 2026-11-28
 
 ### Fixed
@@ -45,12 +58,6 @@
   Both destructive commands (`graph database delete`, `graph collection delete`) confirm unless `--yes` is given. `graph database delete` distinguishes a full drop from the case where only the graph collections went because the database was created through the standard database API — reporting that as a full drop would say something is gone that is still there.
 
 - **`HYDRADB_GRAPH_COLLECTION`** sets the default graph collection (default `default`). It deliberately does not fall back to `HYDRADB_COLLECTION`: a context collection names a memory/knowledge partition and means nothing to a graph, so inheriting it would silently point Cypher at a collection you never chose.
-
-### Changed
-
-- **`hydradb graph` now documents the Cypher that HydraDB graph collections support (ENG-3448).** Graph collections are moving to a graph engine that supports a subset of openCypher, and `graph load` works on it and on the previous engine. Nodes use integer `id` properties. Writes are a `CREATE` of one node with an integer `id`, one-hop edge patterns, or a batched node upsert (`UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name`). `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath` and untyped relationships are refused. The README and `graph query --help` list the supported and refused shapes.
-
-  `graph load` now builds the supported upsert shape: `MERGE (n {id: row.<key>}) SET n:<Label>, n.<prop> = row.<prop>, ...`. The old `MERGE (n:<Label> {<key>: row.<key>}) SET n += row` is refused by the server. The `--key` value becomes the node id, so every row must have one that is not null. Every property name must be an identifier, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit range. All are checked before anything is sent, and the error names the row. A row whose `id` field differs from `--key` gets a warning. Anything else is sent and the server rules on it: the previous engine stores string ids, rows with different fields, null and lists, and the newer engine refuses them. When the server refuses a load whose `--key` values are not all non-negative integers, the error adds a hint that the graph engine needs whole-number ids and names those rows.
 
 ### Internal
 

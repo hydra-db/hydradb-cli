@@ -1,8 +1,7 @@
 """Tier 1 access control: every read that takes ``--acl`` answers only with what its principals may see.
 
-The ``world`` fixture seeds ``ACL_ITEMS`` through the CLI and then sets their ACLs through
-the harness, because the CLI has no command that sets one (F-cli-acl-1). Every read below
-goes through the CLI. Each cell of the read x reader matrix asserts by item id which items
+The ``world`` fixture seeds ``ACL_ITEMS`` and sets their ACLs through the CLI (``ingest``,
+then ``update``). Every read below goes through the CLI. Each cell of the read x reader matrix asserts by item id which items
 the reader sees, and that no item hidden from the reader shows up anywhere in the output.
 """
 
@@ -15,8 +14,17 @@ from dataclasses import dataclass
 
 import pytest
 
-from tests.e2e.harness import HarnessApi, Run
-from tests.e2e.live.conftest import ACL_CLI_WRITE, ACL_ITEMS, ALICE, BOB, AclItem, World, _has_relations
+from tests.e2e.harness import Run
+from tests.e2e.live.conftest import (
+    ACL_CLI_WRITE,
+    ACL_ITEMS,
+    ACL_UPDATE_WRITE,
+    ALICE,
+    BOB,
+    AclItem,
+    World,
+    _has_relations,
+)
 from tests.e2e.live.scenario import scenario
 from tests.e2e.live.test_live import _chunk_ids, _ok, _refused, _sources
 
@@ -173,41 +181,58 @@ def test_query_carries_no_hidden_text(world: World):
                 assert not _leaks(run, hidden), run.describe()
 
 
-def _bob_sees(world: World, item: AclItem) -> dict[str, bool]:
-    flags = _acl_flags([BOB])
+def _sees(world: World, item: AclItem, principals: list[str]) -> dict[str, bool]:
+    flags = _acl_flags(principals)
     listed = item.id in _sources(_ok(world.cli_json("list", "--kind", "knowledge", "--page-size", "100", *flags)))
     inspected = world.cli_json("inspect", item.id, *flags).code == 0
     found = item.id in _chunk_ids(_ok(world.cli_json("query", item.query, "--kind", "knowledge", *flags)).json())
     return {"list": listed, "inspect": inspected, "query": found}
 
 
-def _settle(world: World, item: AclItem, visible: bool) -> dict[str, bool]:
+def _settle(world: World, item: AclItem, principals: list[str], visible: bool) -> dict[str, bool]:
     deadline = time.monotonic() + 90
     while True:
-        state = _bob_sees(world, item)
+        state = _sees(world, item, principals)
         if all(v is visible for v in state.values()) or time.monotonic() > deadline:
             return state
         time.sleep(3)
 
 
-@scenario("acl.change.takes_effect", "list", "inspect", "query")
+@scenario("acl.change.takes_effect", "update", "list", "inspect", "query")
 def test_acl_change_takes_effect(world: World):
     item = ACL_ITEMS["flip"]
-    api = HarnessApi(world.cfg.base_url, world.cfg.api_key)
-    listed = _sources(_ok(world.cli_json("list", "--kind", "knowledge", "--page-size", "100")))
-    collection = listed[item.id]["collection"]
-    assert _bob_sees(world, item) == dict.fromkeys(("list", "inspect", "query"), False)
+    assert _sees(world, item, [BOB]) == dict.fromkeys(("list", "inspect", "query"), False)
     try:
-        assert api.set_acl(world.database, collection, item.id, ["__public__"]).status_code == 200
-        assert _settle(world, item, visible=True) == dict.fromkeys(("list", "inspect", "query"), True)
+        _ok(world.cli_json("update", item.id, "--public"))
+        assert _settle(world, item, [BOB], visible=True) == dict.fromkeys(("list", "inspect", "query"), True)
     finally:
-        assert api.set_acl(world.database, collection, item.id, item.acl).status_code == 200
-    assert _settle(world, item, visible=False) == dict.fromkeys(("list", "inspect", "query"), False)
+        _ok(world.cli_json("update", item.id, *_acl_flags(item.acl)))
+    assert _settle(world, item, [BOB], visible=False) == dict.fromkeys(("list", "inspect", "query"), False)
 
 
-@scenario("acl.write.ingest", "ingest", finding="F-cli-acl-1")
+@scenario("acl.write.ingest", "ingest")
 def test_ingest_sets_the_acl_it_was_given(world: World):
     _ok(world.seeds["acl.cli"])
     flags = {name: _acl_flags(READERS[name]) for name in ("alice", "bob")}
     assert world.cli_json("inspect", ACL_CLI_WRITE.id, *flags["alice"]).code == 0
     _refused(world.cli_json("inspect", ACL_CLI_WRITE.id, *flags["bob"]), "not found")
+
+
+@scenario("acl.write.update", "update")
+def test_update_sets_the_acl_it_was_given(world: World):
+    item = ACL_UPDATE_WRITE
+    seen, unseen = dict.fromkeys(("list", "inspect", "query"), True), dict.fromkeys(("list", "inspect", "query"), False)
+
+    def update(*flags: str) -> None:
+        run = _ok(world.cli_json("update", item.id, *flags))
+        body = run.json()
+        assert (body["id"], body["updated"], body["acl_updated"]) == (item.id, True, True), run.describe()
+
+    update("--acl", ALICE)
+    assert _settle(world, item, [BOB], visible=False) == unseen
+    assert _settle(world, item, [ALICE], visible=True) == seen
+    update("--private")
+    assert _settle(world, item, [ALICE], visible=False) == unseen
+    human = _ok(world.cli("update", item.id, "--public"))
+    assert f"Updated {item.id}" in human.stdout and "__public__" in human.stdout, human.describe()
+    assert _settle(world, item, [BOB], visible=True) == seen

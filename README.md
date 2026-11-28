@@ -15,6 +15,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
   - [Scope options](#scope-options)
   - [query](#query)
   - [ingest](#ingest)
+  - [update](#update)
   - [list / inspect / relations / subgraph / verify](#list--inspect--relations--subgraph--verify)
   - [delete](#delete)
   - [database](#database)
@@ -290,17 +291,50 @@ file arguments are always knowledge sources.
 | `--infer` / `--no-infer` | Extract insights and build the knowledge graph (default on) |
 | `--markdown` | Treat text as markdown (memory only) |
 | `--upsert` / `--no-upsert` | Update existing items with the same `source_id` (default on) |
+| `--acl` | Principal allowed to see the item, repeatable. Knowledge text only. Omit to leave the item unrestricted |
 
 ```bash
 hydradb ingest --text "User prefers dark mode and weekly email summaries"
 hydradb ingest --text "Raw meeting notes..." --no-infer --title "Meeting Notes"
 hydradb ingest --kind knowledge --text "Q4 pricing: Starter $29, Pro $79" --title "Pricing"
+hydradb ingest --kind knowledge --text "Board notes" --acl alice@corp.com --acl 'group:google:eng@corp.com'
 hydradb ingest ./contract.pdf ./notes.docx
 echo "piped note" | hydradb ingest
 ```
 
 `--text`, `--title`, `--source-id`, `--user-name`, `--markdown` and `--no-infer` do not
 apply to file ingest and are rejected rather than silently ignored.
+
+The API takes an access list at ingest only for knowledge text. `--acl` with a memory or a
+file is rejected: ingest it, then set its access list with `hydradb update <id> --acl ...`.
+
+---
+
+### update
+
+Changes who can see an item, or merges into its additional metadata. The change is sent
+once.
+
+| Option | Description |
+|--------|-------------|
+| `--acl` | Principal allowed to see the item, repeatable. Replaces the whole access list |
+| `--private` | Makes the item visible to no principal |
+| `--public` | Makes the item visible to every caller |
+| `--additional-metadata` | JSON object merged into the item's additional metadata |
+| `--collection` | Collection that holds the item. Found for you when it is the default collection |
+
+```bash
+hydradb update source_abc123 --acl alice@corp.com --acl 'group:google:eng@corp.com'
+hydradb update source_abc123 --private
+hydradb update source_abc123 --public
+hydradb update source_abc123 --additional-metadata '{"team": "atlas"}'
+hydradb update mem_abc123 --acl alice@corp.com --collection support
+```
+
+`--acl` sends the complete list, so to add a third principal you pass all three. Pass only
+one of `--acl`, `--private` and `--public`. An item outside the default collection needs
+`--collection`. `query`, `list`, `inspect`, `relations` and `subgraph` take the same `--acl`
+to answer as those principals.
 
 ---
 

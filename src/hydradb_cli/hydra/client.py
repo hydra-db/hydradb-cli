@@ -339,6 +339,7 @@ class _Context(_Resource):
         is_markdown: bool | None = None,
         upsert: bool | None = None,
         document_metadata: str | None = None,
+        acl: list[str] | None = None,
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
@@ -356,6 +357,10 @@ class _Context(_Resource):
 
         Multi-file ingest is a caller-side loop over this method (see
         ``ingest_many``); the SDK's ``documents`` takes exactly one file.
+
+        ``acl`` is the item's whole access list. Only an ``app_knowledge`` item
+        carries one: a ``memories`` item has no ACL field, and a
+        ``document_metadata`` item refuses the key.
         """
         memories: str | None = None
         app_knowledge: str | None = None
@@ -381,7 +386,11 @@ class _Context(_Resource):
             # The API infers by default, so only a refusal needs sending.
             if infer is False:
                 item["infer"] = False
+            if acl is not None:
+                item["acl"] = list(acl)
             app_knowledge = json.dumps([item])
+        if acl is not None and app_knowledge is None:
+            raise ValueError("acl can be sent only with knowledge text; set it later with update()")
 
         resp = self._invoke_write(
             self._w._sdk.context.ingest,
@@ -423,6 +432,31 @@ class _Context(_Resource):
             merged["failed_count"] += result.get("failed_count") or 0
             merged["results"].extend(result.get("results") or [])
         return merged
+
+    def update(
+        self,
+        *,
+        id: str,
+        acl: list[str] | None = None,
+        additional_metadata: dict[str, Any] | None = None,
+        database: str | None = None,
+        collection: str | None = None,
+    ) -> dict:
+        """Replace an item's access list or merge into its additional metadata
+        (``PATCH /context/{id}/metadata``), sent once.
+
+        ``acl`` replaces the whole list: ``[]`` makes the item private and
+        ``None`` leaves it as it is. The route needs the collection named.
+        """
+        resp = self._invoke_write(
+            self._w._sdk.context.update_source_metadata,
+            id,
+            acl=acl,
+            additional_metadata=additional_metadata,
+            database=self._w._require_database(database),
+            collection=self._w._resolve_collection(collection),
+        )
+        return _unwrap(resp)
 
     def list(
         self,

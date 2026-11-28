@@ -40,6 +40,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str, str | None]] = [
         ("GET", r"/context/relations", "relations.ok", "relations.empty"),
         ("GET", r"/context/[^/]+/subgraph", "subgraph.ok", "subgraph.empty"),
         ("DELETE", r"/context", "delete.ok", None),
+        ("PATCH", r"/context/[^/]+/metadata", "update.ok", None),
         ("POST", r"/feedback", "feedback.ok", None),
         ("POST", r"/databases", "databases.create", None),
         ("DELETE", r"/databases", "databases.delete", None),

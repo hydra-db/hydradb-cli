@@ -1421,6 +1421,45 @@
       "kind": "json",
       "request": "GET /context/rec-k1/subgraph",
       "status": 200
+    },
+    "update.ok": {
+      "body": {
+        "data": {
+          "acl_drift_recorded": true,
+          "acl_updated": true,
+          "additional_metadata_keys": [],
+          "chunk_rows_matched": 0,
+          "chunk_rows_modified": 0,
+          "collection": "dl2zbvuc3j",
+          "database": "e2e-cli-recorded",
+          "database_metadata_keys": [],
+          "id": "rec-k1",
+          "milvus_sync_required": false,
+          "sub_tenant_id": "dl2zbvuc3j",
+          "tenant_id": "e2e-cli-recorded",
+          "tenant_metadata_keys": [],
+          "updated": true,
+          "vector_acl_synced": true,
+          "vector_sync_required": false
+        },
+        "error": null,
+        "meta": {
+          "api_version": "2.0.1",
+          "collection": "dl2zbvuc3j",
+          "database": "e2e-cli-recorded",
+          "latency_ms": 665,
+          "request_id": "784ca4d0-b8c9-4db5-9e9f-90d14e1438b9",
+          "sub_tenant_id": "dl2zbvuc3j",
+          "tenant_id": "e2e-cli-recorded"
+        },
+        "success": true
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "kind": "json",
+      "request": "PATCH /context/rec-k1/metadata",
+      "status": 200
     }
   }
 }
