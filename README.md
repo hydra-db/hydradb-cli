@@ -409,6 +409,8 @@ other queries with a 400 error before it changes anything.
 Writes:
 
 - Every node has an integer `id` property. String ids are refused.
+- Create one node with `CREATE (:Person {id: 5, name: 'Ada'})`. A `MERGE` of one node
+  is refused: upsert nodes with the batch shape below.
 - Create or merge edges as one-hop patterns:
   `CREATE (:Person {id: 1})-[:KNOWS]->(:Person {id: 2})` or
   `MERGE (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})`.
@@ -425,30 +427,26 @@ Writes:
 - An edge to an `id` that does not exist creates a node with that `id` and no label.
   Load nodes before their edges.
 - If you write an existing `id` with a second label, the node gets both labels.
-- Refused: a node without an edge (`CREATE (:Person {name: 'a'})`), `CREATE ... RETURN ...`,
-  `MATCH (a), (b) CREATE (a)-[:R]->(b)`, `SET n = $map`, `SET n += row.props`, `FOREACH`,
-  writes inside `CALL { ... }`, `UNWIND $ids AS id MATCH (n {id: id}) ...` (send row maps
-  instead), and `CREATE INDEX`.
+- Refused: a node without an integer id (`CREATE (:Person {name: 'a'})`), `CREATE ... RETURN ...`,
+  `MATCH (a), (b) CREATE (a)-[:R]->(b)`, `SET n = $map`, `SET n += row.props`, two labels in
+  one upsert (`SET n:A:B`), `FOREACH`, writes inside `CALL { ... }`, and
+  `UNWIND $ids AS id MATCH (n {id: id}) ...` (send row maps instead).
 
 Reads:
 
 - Supported: `MATCH` with labels and properties, typed traversal (also bounded
   variable-length, `-[:KNOWS*1..3]->`), `WHERE` (also `IN`), `OPTIONAL MATCH`, `WITH`,
   `ORDER BY` / `SKIP` / `LIMIT`, `count` / `sum` / `avg` / `collect` / `min` / `max`, `CASE`,
-  `EXISTS { ... }`, string functions, parameters, map and list literals, and read-only
-  `CALL { ... }` subqueries.
-- Refused: `type()`, `id()`, `labels()`, `keys()`, `properties()`, `nodes()`,
-  `relationships()`, `startNode()`, `endNode()`, `elementId()`, `shortestPath`, and
+  `EXISTS { ... }`, string functions, `type()`, `id()`, `labels()`, `keys()`,
+  `properties()`, parameters, map and list literals, and read-only `CALL { ... }`
+  subqueries.
+- Refused: `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath`, and
   untyped relationship patterns such as `(a)--(b)` or `()-[r]->()`.
-- A read that starts with `UNWIND` has one shape only: one `UNWIND` over a list of plain
-  values (not maps), one `MATCH` and a final `RETURN`, such as
-  `UNWIND $ids AS i MATCH (p:Person {id: i}) RETURN p.name AS name`. It cannot have
-  `WHERE`, `WITH`, `OPTIONAL MATCH`, `ORDER BY`, `SKIP`, `LIMIT` or `UNION`.
-- `RETURN n` gives the node's integer id, not a node object. Return properties
-  (`n.name`) instead.
+- A read that starts with `UNWIND` unwinds a list of plain values, not maps, such as
+  `UNWIND $ids AS i MATCH (p:Person {id: i}) RETURN p.name AS name`.
 
-There is no schema command. To see what a collection holds, query the labels you wrote,
-for example `MATCH (n:Person) RETURN count(n)`.
+There is no schema command. Ask the graph what it holds:
+`MATCH (n) UNWIND labels(n) AS l RETURN l, count(*) AS c ORDER BY l`.
 
 **Deletes.** A collection leaves the list when its delete succeeds. A very large
 collection can need a retry: the command fails, and the next run continues where it

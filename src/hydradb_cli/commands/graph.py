@@ -162,12 +162,11 @@ def query(
     patterns, such as CREATE (:Person {id: 1})-[:KNOWS]->(:Person {id: 2}).
     Upsert nodes with UNWIND $rows AS row MERGE (n {id: row.id})
     SET n:Person, n.name = row.name (one label, set with SET). A node without
-    an edge, string ids, CREATE ... RETURN, SET n = $map, SET n += $map,
-    FOREACH and CREATE INDEX are refused.
+    an integer id, CREATE ... RETURN, SET n = $map, SET n += $map and FOREACH
+    are refused.
 
-    Reads: type(), id(), labels(), keys(), properties(), shortestPath and
-    untyped relationships such as (a)--(b) are refused. RETURN n gives the
-    node's integer id, so return properties (n.name) instead.
+    Reads: nodes(), relationships(), startNode(), endNode(), shortestPath and
+    untyped relationships such as (a)--(b) are refused.
     """
     _validate_collection(collection)
 
