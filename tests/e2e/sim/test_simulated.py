@@ -62,7 +62,9 @@ MAX_READ_ATTEMPTS = 3
 # Only the slow cells need a short client timeout. Every other cell gets room
 # for a loaded CI runner: at 1 second, an answer the simulator sent at once
 # still timed out there.
-SLOW_TIMEOUT_SECONDS = "1"
+# Well under the simulator's SLOW_SECONDS, and long enough that the request
+# reaches the simulator on a loaded runner before the client gives up.
+SLOW_TIMEOUT_SECONDS = "5"
 TIMEOUT_SECONDS = "20"
 
 
