@@ -378,6 +378,9 @@ class _Context(_Resource):
             item: dict[str, Any] = {"id": source_id or "", "content": {"text": text}}
             if title:
                 item["title"] = title
+            # The API infers by default, so only a refusal needs sending.
+            if infer is False:
+                item["infer"] = False
             app_knowledge = json.dumps([item])
 
         resp = self._invoke_write(

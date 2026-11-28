@@ -383,7 +383,6 @@ def test_knowledge_text_ingest_sends_accepted_keys(ok):
     assert item == {"id": "k1", "title": "Ledger", "content": {"text": "ledger text"}}
 
 
-@pytest.mark.xfail(strict=True, reason="F-cli-2")
 @pytest.mark.parametrize("flag", ["--no-upsert", "--user-name=grace", "--markdown", "--no-infer"])
 def test_knowledge_text_ingest_honours_or_refuses_every_flag(ok, flag):
     run, requests = ok("ingest", "--kind", "knowledge", "--text", "ledger text", "--source-id", "k1", flag)
