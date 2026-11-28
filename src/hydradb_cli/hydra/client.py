@@ -84,6 +84,27 @@ def _unwrap_payload(body: Any) -> Any:
     return body if body is not None else {}
 
 
+def _read_body(response: httpx.Response) -> Any:
+    """The parsed JSON body of a request the wrapper sends itself.
+
+    Raises :class:`HydraDBClientError` with the server's message on an error
+    status. A success that is not JSON raises too, naming what came back: a
+    proxy can answer 200 with an HTML page, and that page is not a result.
+    """
+    try:
+        body = response.json() if response.content else None
+    except ValueError:
+        if not response.is_error:
+            kind = response.headers.get("content-type") or "no content type"
+            raise HydraDBClientError(
+                response.status_code, f"expected a JSON response, got {kind}: {response.text[:200]}"
+            ) from None
+        body = response.text or None
+    if response.is_error:
+        raise HydraDBClientError(response.status_code, _stringify_body(body))
+    return body
+
+
 def _request_id_of(obj: Any) -> str | None:
     """The ``meta.request_id`` of an SDK envelope, if it carries one.
 
@@ -198,17 +219,7 @@ class _Databases(_Resource):
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            # Same message extraction the SDK and BYOG paths use, so a 404 from
-            # the delete tombstone surfaces the API's own wording.
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body) or {}
+        return _unwrap_payload(_read_body(response)) or {}
 
     def stats(self, *, database: str | None = None) -> dict:
         resp = self._invoke(self._w._sdk.databases.stats, database=self._w._require_database(database))
@@ -593,18 +604,7 @@ class _Graph(_Resource):
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            # Route through the same message extraction the SDK path uses, so a
-            # rejected Cypher query surfaces the compiler's own feedback rather
-            # than a bare status code.
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body)
+        return _unwrap_payload(_read_body(response))
 
     def query(
         self,
@@ -1010,20 +1010,7 @@ class HydraDB:
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        # Unwrap by SHAPE, never by assumption: the connector endpoints mostly
-        # return bare objects rather than a HandlerEnvelope.
-        if isinstance(body, dict) and "data" in body and ({"success", "meta", "error"} & body.keys()):
-            data = body["data"]
-            return data if data is not None else {}
-        return body if body is not None else {}
+        return _unwrap_payload(_read_body(response))
 
     def _raw_post(self, path: str, *, json_body: Any) -> Any:
         """POST an endpoint the SDK cannot express, with the same error contract.
@@ -1046,15 +1033,7 @@ class HydraDB:
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body)
+        return _unwrap_payload(_read_body(response))
 
     def _require_database(self, database: str | None) -> str:
         db = database or self.default_database
