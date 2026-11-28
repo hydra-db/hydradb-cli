@@ -452,3 +452,59 @@ def test_json_writes_send_only_accepted_keys(ok, argv, method, path, allowed):
     assert run.code == 0, run.describe()
     (req,) = [r for r in requests if r.method == method and r.path == path]
     assert set(req.body) <= allowed, set(req.body) - allowed
+
+
+# ── Access control: --acl reaches the API exactly as given ───────────────────
+
+PRINCIPALS = ["user_email:alice@e2e.hydradb.test", "group:google:eng@e2e.hydradb.test", "__public__"]
+# Every command that takes --acl, by the route that carries it.
+ACL_READS = [
+    ("list", "--kind", "knowledge"),
+    ("query", "zephyr", "--kind", "knowledge"),
+    ("query", "zephyr", "--kind", "knowledge", "--title", "Zephyr ownership"),
+    ("inspect", "sim-k1"),
+    ("relations", "sim-k1"),
+    ("subgraph", "sim-k1"),
+    ("fetch", "sources"),
+    ("fetch", "content", "sim-k1"),
+    ("fetch", "relations", "sim-k1"),
+    ("memories", "list"),
+    ("recall", "full", "zephyr"),
+    ("recall", "keyword", "zephyr"),
+    ("recall", "preferences", "zephyr"),
+]
+
+
+def _acl_sent(req: Recorded) -> list[str] | None:
+    """The principals as the API reads them: JSON ``acl`` on a body, repeated or comma-joined ``acl`` on a GET."""
+    if req.method == "GET":
+        values = req.query.get("acl")
+        return [p for v in values for p in v.split(",")] if values else None
+    return (req.body or {}).get("acl")
+
+
+@pytest.mark.parametrize("argv", ACL_READS, ids=" ".join)
+def test_read_sends_the_principals_exactly_as_given(ok, argv):
+    run, requests = ok("-o", "json", *argv, *[arg for p in PRINCIPALS for arg in ("--acl", p)])
+    assert run.code == 0, run.describe()
+    assert requests and all(_acl_sent(r) == PRINCIPALS for r in requests), [(r.path, _acl_sent(r)) for r in requests]
+
+
+@pytest.mark.parametrize("argv", ACL_READS, ids=" ".join)
+def test_read_without_acl_sends_no_principals(ok, argv):
+    run, requests = ok("-o", "json", *argv)
+    assert run.code == 0, run.describe()
+    assert requests and all(_acl_sent(r) is None for r in requests), [(r.path, _acl_sent(r)) for r in requests]
+
+
+@pytest.mark.xfail(strict=True, reason="F-cli-acl-1")
+def test_ingest_sends_the_whole_acl_once(ok):
+    run, requests = ok(
+        "ingest", "--kind", "knowledge", "--text", "ledger text", "--source-id", "k1",
+        *[arg for p in PRINCIPALS for arg in ("--acl", p)],
+    )  # fmt: skip
+    assert run.code == 0, run.describe()
+    (req,) = _ingest_requests(requests)
+    _check_ingest(req)
+    (item,) = json.loads(req.body["app_knowledge"])
+    assert item["acl"] == PRINCIPALS

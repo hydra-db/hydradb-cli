@@ -54,6 +54,44 @@ GRAPH_PEOPLE = [
     {"id": 2, "pid": "p2", "name": "Grace", "age": 45},
 ]
 
+ALICE = "user_email:alice@e2e.hydradb.test"
+BOB = "user_email:bob@e2e.hydradb.test"
+
+
+@dataclass(frozen=True)
+class AclItem:
+    """An item seeded for the access-control scenarios.
+
+    ``marker`` and ``title`` appear only in the stored item, never in a query, so finding
+    either in a reader's output means the item leaked. ``acl`` is what the harness sets
+    after indexing; ``None`` leaves the item unrestricted.
+    """
+
+    id: str
+    kind: str
+    title: str
+    text: str
+    marker: str
+    query: str
+    acl: list[str] | None
+
+
+ACL_ITEMS: dict[str, AclItem] = {
+    item.id.removeprefix("e2e-acl-").replace("-", "_"): item
+    for item in (
+        AclItem("e2e-acl-open", "knowledge", "Acl open note", "The cobalt lighthouse keeper logs the tide at dawn. Tally wombat-1185.", "wombat-1185", "cobalt lighthouse keeper tide", None),
+        AclItem("e2e-acl-alice", "knowledge", "Acl restricted note", "The saffron observatory telescope is calibrated weekly. Locker quokka-7731.", "quokka-7731", "saffron observatory telescope", [ALICE]),
+        AclItem("e2e-acl-private", "knowledge", "Acl private note", "The umber vault combination changes every solstice. Seal ibex-4409.", "ibex-4409", "umber vault combination solstice", []),
+        AclItem("e2e-acl-public", "knowledge", "Acl public note", "The indigo greenhouse grows orchids in winter. Label gecko-2218.", "gecko-2218", "indigo greenhouse orchids winter", ["__public__"]),
+        AclItem("e2e-acl-flip", "knowledge", "Acl flipping note", "The jade aqueduct is flushed every spring. Gauge marmot-5520.", "marmot-5520", "jade aqueduct flushed spring", [ALICE]),
+        AclItem("e2e-acl-mem-open", "memory", "Acl open memory", "Bob parks his scooter by the teal fountain. Ticket lemur-3307.", "lemur-3307", "scooter teal fountain", None),
+        AclItem("e2e-acl-mem-alice", "memory", "Acl restricted memory", "Alice keeps her bicycle in the vermilion shed. Tag otter-6642.", "otter-6642", "bicycle vermilion shed", [ALICE]),
+    )
+}  # fmt: skip
+# Seeded with `ingest --acl`, which the CLI does not have (F-cli-acl-1). Never ingested until it does.
+ACL_CLI_WRITE = AclItem("e2e-acl-cli", "knowledge", "Acl cli note", "The ochre kiln fires at noon. Stamp tapir-9014.", "tapir-9014", "ochre kiln fires noon", [ALICE])  # fmt: skip
+ACL_SETTLE_SECONDS = 120
+
 
 @dataclass
 class World:
@@ -94,6 +132,17 @@ def _seed_commands(home: Path) -> dict[str, list[str]]:
             *j, "ingest", "--kind", "knowledge", "--text", "Lives in a side collection.",
             "--source-id", "e2e-kc", "--collection", "e2e-extra",
         ],
+        **{
+            f"acl.{key}": [
+                *j, "ingest", "--kind", item.kind, "--text", item.text, "--title", item.title, "--source-id", item.id,
+                *(["--no-infer"] if item.kind == "memory" else []),
+            ]
+            for key, item in ACL_ITEMS.items()
+        },
+        "acl.cli": [
+            *j, "ingest", "--kind", "knowledge", "--text", ACL_CLI_WRITE.text, "--title", ACL_CLI_WRITE.title,
+            "--source-id", ACL_CLI_WRITE.id, *[arg for p in ACL_CLI_WRITE.acl for arg in ("--acl", p)],
+        ],
     }  # fmt: skip
 
 
@@ -130,6 +179,9 @@ def _seed(world: World) -> None:
 
     world.ids = {"k1": "e2e-k1", "m1": "e2e-m1", "k2": "e2e-k2", "m2": "e2e-m2", "wide": "e2e-wide"}
     world.ids.update({n: f"e2e-{n}" for n in ("kdel", "kdel2", "mdel")})
+    world.ids.update({f"acl.{key}": item.id for key, item in ACL_ITEMS.items()})
+    if world.seeds["acl.cli"].code == 0:
+        world.ids["acl.cli"] = ACL_CLI_WRITE.id
     for name in ("f1", "f2"):
         run = world.seeds[name]
         if run.code == 0:
@@ -158,6 +210,42 @@ def _seed(world: World) -> None:
             break
         time.sleep(POLL_SECONDS)
         side = world.cli_json("verify", "e2e-kc", "--collection", "e2e-extra")
+
+    _restrict(world, api)
+
+
+def _restrict(world: World, api: HarnessApi) -> None:
+    """Set each ACL item's own ACL, then wait until the API answers with it and has built relations.
+
+    The ACL goes through the harness because the CLI cannot set one (F-cli-acl-1). The wait
+    reads the API directly, so a CLI that drops ``--acl`` fails the scenarios, not the seed.
+    """
+    collections: dict[str, str] = {}
+    for kind in ("knowledge", "memory"):
+        body = world.cli_json("list", "--kind", kind, "--page-size", "100").json()
+        for s in body.get("sources") or body.get("user_memories") or []:
+            collections[s.get("id") or s.get("memory_id")] = s["collection"]
+    for item in ACL_ITEMS.values():
+        if item.acl is not None:
+            resp = api.set_acl(world.database, collections[item.id], item.id, item.acl)
+            assert resp.status_code == 200 and resp.json()["data"]["acl_updated"] is True, resp.text
+    hidden = {item.id for item in ACL_ITEMS.values() if item.acl is not None and "__public__" not in item.acl}
+    # Staging builds relations for these short texts only when their ACL is set, so only those are awaited.
+    knowledge = [item.id for item in ACL_ITEMS.values() if item.kind == "knowledge" and item.acl is not None]
+    deadline = time.monotonic() + ACL_SETTLE_SECONDS
+    while time.monotonic() < deadline:
+        seen = api.visible_ids(world.database, "knowledge", [BOB]) | api.visible_ids(world.database, "memory", [BOB])
+        related = all(_has_relations(world.cli_json("relations", sid)) for sid in knowledge)
+        if not seen & hidden and related:
+            return
+        time.sleep(POLL_SECONDS)
+
+
+def _has_relations(run: Run) -> bool:
+    if run.code != 0:
+        return False
+    body = run.json()
+    return bool(body.get("relations") or body.get("auxiliary_relations"))
 
 
 def _seed_graph(world: World) -> None:
