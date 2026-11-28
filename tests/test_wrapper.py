@@ -165,6 +165,52 @@ class TestIngest:
         assert len(result["results"]) == 2
 
 
+class TestUpdate:
+    def test_update_patches_the_metadata_route_with_the_whole_acl(self):
+        captured = {}
+        w = _wrapper_with_response(
+            {"success": True, "data": {"id": "k1", "updated": True}, "meta": {}}, captured=captured
+        )
+        result = w.context.update(id="k1", acl=["alice@corp.com", "bob@corp.com"], collection="c1")
+        req = captured["request"]
+        assert req.method == "PATCH" and req.url.path == "/context/k1/metadata"
+        assert json.loads(req.content) == {
+            "acl": ["alice@corp.com", "bob@corp.com"],
+            "collection": "c1",
+            "database": "db_test",
+        }
+        assert result == {"id": "k1", "updated": True}
+
+    def test_an_empty_acl_is_sent_as_an_empty_list(self):
+        """The API reads [] as private; it must not be dropped as unset."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", acl=[])
+        assert json.loads(captured["request"].content)["acl"] == []
+
+    def test_no_acl_leaves_it_out(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", additional_metadata={"team": "atlas"})
+        body = json.loads(captured["request"].content)
+        assert "acl" not in body and body["additional_metadata"] == {"team": "atlas"}
+
+    def test_update_is_sent_once_when_the_api_fails(self):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(500, json={"success": False, "error": {"message": "boom"}})
+
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="c1")
+        w._sdk = _SdkHydraDB(
+            token="x", base_url="http://test.local", httpx_client=httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        with pytest.raises(HydraDBClientError):
+            w.context.update(id="k1", acl=[])
+        assert len(calls) == 1
+
+
 class TestListFlatten:
     def test_list_flattens_inner(self):
         env = {"success": True, "data": {"inner": {"sources": [{"id": "s1"}], "total": 1}}, "meta": {}}

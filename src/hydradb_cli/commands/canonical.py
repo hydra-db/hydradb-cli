@@ -9,6 +9,7 @@ call.
 
 from __future__ import annotations
 
+import json
 import sys
 
 import typer
@@ -184,6 +185,45 @@ def ingest(
         tenant_id=tid,
         sub_tenant_id=stid,
     )
+
+
+def update(
+    source_id: str = typer.Argument(
+        metavar="ID", help="ID of the item to change (from 'hydradb list' or 'hydradb ingest')."
+    ),
+    acl: list[str] | None = typer.Option(
+        None,
+        "--acl",
+        help="Principal allowed to see the item, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Replaces the item's whole access list.",
+    ),
+    private: bool = typer.Option(False, "--private", help="Make the item visible to no principal."),
+    public: bool = typer.Option(False, "--public", help="Make the item visible to every caller."),
+    additional_metadata: str | None = typer.Option(
+        None,
+        "--additional-metadata",
+        help='JSON object to merge into the item\'s additional metadata, e.g. \'{"team": "atlas"}\'.',
+    ),
+    database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
+    collection: str | None = typer.Option(
+        None, "--collection", help="Collection that holds the item. Found for you when it is the default."
+    ),
+    tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
+    sub_tenant_id: str | None = typer.Option(None, "--sub-tenant-id", hidden=True),
+) -> None:
+    """Change who can see an item, or merge into its additional metadata."""
+    tid, stid = resolve_scope_flags(database, collection, tenant_id, sub_tenant_id)
+    if sum((bool(acl), private, public)) > 1:
+        print_error("Pass only one of --acl, --private and --public.")
+    principals = list(acl) if acl else [] if private else ["__public__"] if public else None
+    extra = None
+    if additional_metadata is not None:
+        try:
+            extra = json.loads(additional_metadata)
+        except json.JSONDecodeError as e:
+            print_error(f"--additional-metadata is not valid JSON: {e}.")
+        if not isinstance(extra, dict):
+            print_error('--additional-metadata must be a JSON object, e.g. \'{"team": "atlas"}\'.')
+    _impl.do_update(source_id, acl=principals, additional_metadata=extra, tenant_id=tid, sub_tenant_id=stid)
 
 
 def list_items(

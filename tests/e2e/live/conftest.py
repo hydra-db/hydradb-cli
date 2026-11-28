@@ -90,6 +90,8 @@ ACL_ITEMS: dict[str, AclItem] = {
 }  # fmt: skip
 # Seeded with `ingest --acl`, which the CLI does not have (F-cli-acl-1). Never ingested until it does.
 ACL_CLI_WRITE = AclItem("e2e-acl-cli", "knowledge", "Acl cli note", "The ochre kiln fires at noon. Stamp tapir-9014.", "tapir-9014", "ochre kiln fires noon", [ALICE])  # fmt: skip
+# Seeded unrestricted; `acl.write.update` sets its ACL with `hydradb update`.
+ACL_UPDATE_WRITE = AclItem("e2e-acl-update", "knowledge", "Acl update note", "The russet windmill turns at dusk. Token civet-6083.", "civet-6083", "russet windmill turns dusk", None)  # fmt: skip
 ACL_SETTLE_SECONDS = 120
 
 
@@ -139,6 +141,10 @@ def _seed_commands(home: Path) -> dict[str, list[str]]:
             ]
             for key, item in ACL_ITEMS.items()
         },
+        "acl.update": [
+            *j, "ingest", "--kind", "knowledge", "--text", ACL_UPDATE_WRITE.text, "--title", ACL_UPDATE_WRITE.title,
+            "--source-id", ACL_UPDATE_WRITE.id,
+        ],
         "acl.cli": [
             *j, "ingest", "--kind", "knowledge", "--text", ACL_CLI_WRITE.text, "--title", ACL_CLI_WRITE.title,
             "--source-id", ACL_CLI_WRITE.id, *[arg for p in ACL_CLI_WRITE.acl for arg in ("--acl", p)],
@@ -180,6 +186,7 @@ def _seed(world: World) -> None:
     world.ids = {"k1": "e2e-k1", "m1": "e2e-m1", "k2": "e2e-k2", "m2": "e2e-m2", "wide": "e2e-wide"}
     world.ids.update({n: f"e2e-{n}" for n in ("kdel", "kdel2", "mdel")})
     world.ids.update({f"acl.{key}": item.id for key, item in ACL_ITEMS.items()})
+    world.ids["acl.update"] = ACL_UPDATE_WRITE.id
     if world.seeds["acl.cli"].code == 0:
         world.ids["acl.cli"] = ACL_CLI_WRITE.id
     for name in ("f1", "f2"):

@@ -424,6 +424,31 @@ class _Context(_Resource):
             merged["results"].extend(result.get("results") or [])
         return merged
 
+    def update(
+        self,
+        *,
+        id: str,
+        acl: list[str] | None = None,
+        additional_metadata: dict[str, Any] | None = None,
+        database: str | None = None,
+        collection: str | None = None,
+    ) -> dict:
+        """Replace an item's access list or merge into its additional metadata
+        (``PATCH /context/{id}/metadata``), sent once.
+
+        ``acl`` replaces the whole list: ``[]`` makes the item private and
+        ``None`` leaves it as it is. The route needs the collection named.
+        """
+        resp = self._invoke_write(
+            self._w._sdk.context.update_source_metadata,
+            id,
+            acl=acl,
+            additional_metadata=additional_metadata,
+            database=self._w._require_database(database),
+            collection=self._w._resolve_collection(collection),
+        )
+        return _unwrap(resp)
+
     def list(
         self,
         *,

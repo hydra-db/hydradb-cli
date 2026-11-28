@@ -31,8 +31,7 @@ class Family:
     has_list: bool
 
 
-# One CLI command per route family the CLI calls. The CLI has no command for the
-# `update` family (PATCH /context/{id}/metadata), so it has no row.
+# One CLI command per route family the CLI calls.
 FAMILIES: dict[str, Family] = {
     "ingest": Family(("ingest", "--kind", "knowledge", "--text", "sim text", "--source-id", "sim-k1"), True, False),
     "list": Family(("list", "--kind", "knowledge"), False, True),
@@ -42,6 +41,9 @@ FAMILIES: dict[str, Family] = {
     "relations": Family(("relations", "sim-k1"), False, True),
     "subgraph": Family(("subgraph", "sim-k1"), False, True),
     "delete": Family(("delete", "sim-k1", "-y"), True, False),
+    "update": Family(
+        ("update", "sim-k1", "--acl", "user_email:alice@e2e.hydradb.test", "--collection", "sim-c"), True, False
+    ),
     "feedback": Family(("feedback", "rid-1", "-f", "useful"), True, False),
     "databases": Family(("database", "create", "sim-db-new"), True, False),
     "collections": Family(("database", "collections"), False, False),
@@ -495,3 +497,56 @@ def test_ingest_sends_the_whole_acl_once(ok):
     _check_ingest(req)
     (item,) = json.loads(req.body["app_knowledge"])
     assert item["acl"] == PRINCIPALS
+
+
+# ── update: the whole access list, once, in the body ─────────────────────────
+
+
+def _patch(requests: list[Recorded]) -> Recorded:
+    found = [r for r in requests if r.method == "PATCH"]
+    assert len(found) == 1, [f"{r.method} {r.path}" for r in requests]
+    return found[0]
+
+
+@pytest.mark.parametrize(
+    ("flags", "acl"),
+    [
+        ([arg for p in PRINCIPALS for arg in ("--acl", p)], PRINCIPALS),
+        (["--private"], []),
+        (["--public"], ["__public__"]),
+    ],
+    ids=["acl", "private", "public"],
+)
+def test_update_sends_the_whole_acl_once_in_the_body(ok, flags, acl):
+    run, requests = ok("update", "sim-k1", *flags, "--collection", "sim-c")
+    assert run.code == 0, run.describe()
+    assert len(requests) == 1, [f"{r.method} {r.path}" for r in requests]
+    req = _patch(requests)
+    assert req.path == "/context/sim-k1/metadata"
+    assert req.body == {"database": DATABASE, "collection": "sim-c", "acl": acl}
+
+
+def test_update_of_metadata_alone_sends_no_acl(ok):
+    run, requests = ok("update", "sim-k1", "--additional-metadata", '{"team": "atlas"}', "--collection", "sim-c")
+    assert run.code == 0, run.describe()
+    assert _patch(requests).body == {
+        "database": DATABASE,
+        "collection": "sim-c",
+        "additional_metadata": {"team": "atlas"},
+    }
+
+
+def test_update_finds_the_default_collection_from_the_item_row(ok):
+    run, requests = ok("update", "rec-k1", "--private")
+    assert run.code == 0, run.describe()
+    listed, patched = requests
+    assert (listed.method, listed.path) == ("POST", "/context/list")
+    assert listed.body["ids"] == ["rec-k1"] and listed.body["type"] == "all" and "collection" not in listed.body
+    stored = next(s["collection"] for s in _data("list.ok")["sources"] if s["id"] == "rec-k1")
+    assert patched.body == {"database": DATABASE, "collection": stored, "acl": []}
+
+
+def test_update_json_output_is_the_api_payload(ok):
+    run, _ = ok("-o", "json", "update", "rec-k1", "--public", "--collection", "sim-c")
+    assert run.code == 0, run.describe()
+    assert run.json() == _data("update.ok")

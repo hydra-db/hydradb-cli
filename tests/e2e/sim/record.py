@@ -159,7 +159,7 @@ def record(cfg: LiveConfig) -> dict[str, Any]:
 
         _wait(terminal, "ingestion")
         keep("status.ok", api.request("GET", "/context/status", params={"database": db, "ids": ["rec-k1", "rec-wide"]}))
-        keep("list.ok", api.request("POST", "/context/list", json={"database": db, "type": "knowledge"}))
+        listed = keep("list.ok", api.request("POST", "/context/list", json={"database": db, "type": "knowledge"}))
         keep("list.memory", api.request("POST", "/context/list", json={"database": db, "type": "memory"}))
         keep("inspect.ok", api.request("GET", "/context/inspect", params={"database": db, "id": "rec-k1"}))
         query = keep(
@@ -207,6 +207,15 @@ def record(cfg: LiveConfig) -> dict[str, Any]:
             ),
         )
         keep("graph.collections", api.request("GET", "/byog/collections", params={"database": gdb}))
+        collection = next(s["collection"] for s in listed.json()["data"]["sources"] if s["id"] == "rec-k1")
+        keep(
+            "update.ok",
+            api.request(
+                "PATCH",
+                "/context/rec-k1/metadata",
+                json={"database": db, "collection": collection, "acl": ["user_email:alice@e2e.hydradb.test"]},
+            ),
+        )
         keep(
             "delete.ok",
             api.request("DELETE", "/context", json={"database": db, "ids": ["rec-k1"], "type": "knowledge"}),
