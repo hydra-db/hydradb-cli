@@ -902,7 +902,16 @@ def do_database_delete(database: str) -> None:
         print_error("Database ID cannot be empty.")
     wrapper = get_wrapper()
     result = _execute("Deleting database...", lambda: wrapper.databases.delete(database=database))
-    print_result(result, lambda r: f"[green]✓[/green] Database [bold]{database}[/bold] deleted.")
+
+    def fmt(r: dict):
+        if r.get("status") == "deletion_scheduled":
+            return (
+                f"[green]✓[/green] Database [bold]{database}[/bold] scheduled for deletion.\n"
+                "[dim]Cleanup runs in the background.[/dim]"
+            )
+        return f"[green]✓[/green] Database [bold]{database}[/bold] deleted."
+
+    print_result(result, fmt)
 
 
 def do_database_list() -> None:
