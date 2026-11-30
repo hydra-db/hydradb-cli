@@ -284,6 +284,155 @@ class TestIngest:
             result = runner.invoke(app, ["ingest", str(f), "--no-infer"])
         assert result.exit_code != 0
 
+    def test_ingest_knowledge_text_sends_every_acl_principal(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"results": [{"id": "k1"}]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(
+                app,
+                ["ingest", "--kind", "knowledge", "--text", "notes", "--acl", "alice@corp.com", "--acl", "__public__"],
+            )
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_args.kwargs["acl"] == ["alice@corp.com", "__public__"]
+
+    def test_ingest_knowledge_text_without_acl_sends_none(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"results": [{"id": "k1"}]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--kind", "knowledge", "--text", "notes"])
+        assert result.exit_code == 0
+        assert w.context.ingest.call_args.kwargs["acl"] is None
+
+    def test_ingest_refuses_acl_on_a_memory(self):
+        """A memory item has no ACL field: the API would store it unrestricted."""
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", "hi", "--acl", "alice@corp.com"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "--acl" in result.output and "hydradb update" in result.output
+        w.context.ingest.assert_not_called()
+
+    @pytest.mark.parametrize("kind", [[], ["--kind", "knowledge"]])
+    def test_ingest_refuses_acl_on_a_file(self, tmp_path, kind):
+        _auth()
+        f = tmp_path / "a.txt"
+        f.write_text("aaa")
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", str(f), *kind, "--acl", "alice@corp.com"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "--acl" in result.output and "hydradb update" in result.output
+        w.context.ingest_many.assert_not_called()
+
+
+_UPDATED = {"id": "k1", "collection": "c1", "updated": True, "acl_updated": True, "additional_metadata_keys": []}
+
+
+class TestUpdate:
+    def _run(self, *argv, **returns):
+        _auth()
+        w = _wrapper(**{"context.update": _UPDATED, **returns})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["update", *argv], env=_WIDE)
+        return result, w
+
+    def test_acl_replaces_the_whole_list_in_the_named_collection(self):
+        result, w = self._run(
+            "k1", "--acl", "alice@corp.com", "--acl", "group:google:eng@corp.com", "--collection", "c1"
+        )
+        assert result.exit_code == 0, result.output
+        w.context.update.assert_called_once_with(
+            id="k1",
+            acl=["alice@corp.com", "group:google:eng@corp.com"],
+            additional_metadata=None,
+            database="t1",
+            collection="c1",
+        )
+        w.context.list.assert_not_called()
+        assert "Updated k1" in result.output and "alice@corp.com" in result.output
+
+    @pytest.mark.parametrize(("flag", "acl"), [("--private", []), ("--public", ["__public__"])])
+    def test_private_and_public_send_their_list(self, flag, acl):
+        result, w = self._run("k1", flag, "--collection", "c1")
+        assert result.exit_code == 0, result.output
+        assert w.context.update.call_args.kwargs["acl"] == acl
+
+    def test_additional_metadata_is_merged_and_the_acl_left_alone(self):
+        result, w = self._run(
+            "k1", "--additional-metadata", '{"team": "atlas", "n": 3}', "--collection", "c1",
+            **{"context.update": {**_UPDATED, "acl_updated": False, "additional_metadata_keys": ["n", "team"]}},
+        )  # fmt: skip
+        assert result.exit_code == 0, result.output
+        assert w.context.update.call_args.kwargs["additional_metadata"] == {"team": "atlas", "n": 3}
+        assert w.context.update.call_args.kwargs["acl"] is None
+        assert "n, team" in result.output
+
+    def test_the_default_collection_is_read_from_the_item_row(self):
+        """The route needs the collection named; the default's name is generated, so the CLI finds it."""
+        listed = {"sources": [{"id": "other", "collection": "x"}, {"id": "k1", "collection": "gen4q8"}]}
+        result, w = self._run("k1", "--public", **{"context.list": listed})
+        assert result.exit_code == 0, result.output
+        w.context.list.assert_called_once_with(kind="all", ids=["k1"], database="t1")
+        assert w.context.update.call_args.kwargs["collection"] == "gen4q8"
+
+    def test_the_configured_collection_skips_the_lookup(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_COLLECTION", "cfg-coll")
+        result, w = self._run("k1", "--public")
+        assert result.exit_code == 0, result.output
+        w.context.list.assert_not_called()
+        assert w.context.update.call_args.kwargs["collection"] == "cfg-coll"
+
+    def test_an_item_outside_the_default_needs_its_collection(self):
+        result, w = self._run("k1", "--public", **{"context.list": {"sources": []}})
+        assert result.exit_code == 1
+        assert "--collection" in result.output and "Nothing was updated" in result.output
+        w.context.update.assert_not_called()
+
+    def test_nothing_to_update_sends_nothing(self):
+        result, w = self._run("k1", "--collection", "c1")
+        assert result.exit_code == 1
+        assert "Nothing to update" in result.output
+        w.context.update.assert_not_called()
+
+    @pytest.mark.parametrize("flags", [["--acl", "a@x.com", "--private"], ["--private", "--public"]])
+    def test_only_one_acl_flag(self, flags):
+        result, w = self._run("k1", *flags, "--collection", "c1")
+        assert result.exit_code == 1
+        assert "only one of" in result.output
+        w.context.update.assert_not_called()
+
+    @pytest.mark.parametrize(("value", "message"), [("{oops", "not valid JSON"), ("[1, 2]", "JSON object")])
+    def test_additional_metadata_must_be_a_json_object(self, value, message):
+        result, w = self._run("k1", "--additional-metadata", value, "--collection", "c1")
+        assert result.exit_code == 1
+        assert message in result.output
+        w.context.update.assert_not_called()
+
+    def test_json_output_is_the_api_result(self):
+        _auth()
+        w = _wrapper(**{"context.update": _UPDATED})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "update", "k1", "--private", "--collection", "c1"])
+        assert result.exit_code == 0
+        assert json.loads(result.output) == _UPDATED
+
+    def test_an_unconfirmed_update_fails(self):
+        result, _ = self._run("k1", "--private", "--collection", "c1", **{"context.update": {"updated": False}})
+        assert result.exit_code == 1
+        assert "did not confirm" in result.output
+
+    def test_an_api_error_is_reported_with_its_status(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        w = MagicMock()
+        w.context.update.side_effect = HydraDBClientError(404, "source k1 not found")
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "update", "k1", "--private", "--collection", "c1"])
+        assert result.exit_code == 1
+        assert json.loads(result.output) == {"success": False, "error": "Not found (HTTP 404): source k1 not found"}
+
 
 class TestListInspectDeleteRelationsVerify:
     def test_list(self):

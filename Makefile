@@ -1,5 +1,7 @@
 .DEFAULT_GOAL := help
 VENV := .venv
+PYTEST ?= $(VENV)/bin/pytest
+PYTHON ?= $(VENV)/bin/python
 
 # ── Bootstrap ────────────────────────────────────────────────────────────────
 
@@ -25,6 +27,14 @@ format: ## Auto-fix lint issues and reformat code
 test: ## Run the test suite
 	@test -d "$(VENV)" || { echo "No venv found. Run 'make bootstrap' first."; exit 1; }
 	$(VENV)/bin/pytest -q
+
+.PHONY: e2e
+e2e: ## Run the live e2e tier (needs HYDRADB_E2E_BASE_URL and HYDRADB_E2E_API_KEY)
+	HYDRADB_E2E=1 $(PYTEST) -m live tests/e2e/live -v -rxXs -p no:cacheprovider
+
+.PHONY: e2e-record
+e2e-record: ## Re-record the simulator fixtures from a real API (same variables as e2e)
+	$(PYTHON) -m tests.e2e.sim.record
 
 .PHONY: coverage
 coverage: ## Run tests with coverage report

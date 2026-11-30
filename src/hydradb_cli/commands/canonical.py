@@ -9,6 +9,7 @@ call.
 
 from __future__ import annotations
 
+import json
 import sys
 
 import typer
@@ -146,6 +147,11 @@ def ingest(
     infer: bool = typer.Option(True, "--infer/--no-infer", help="Extract insights and build knowledge graph."),
     markdown: bool = typer.Option(False, "--markdown", help="Treat text as markdown (memory only)."),
     upsert: bool = typer.Option(True, "--upsert/--no-upsert", help="Update existing items with the same source_id."),
+    acl: list[str] | None = typer.Option(
+        None,
+        "--acl",
+        help="Principal allowed to see the item, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Knowledge text only. Omit to leave the item unrestricted.",
+    ),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -153,6 +159,14 @@ def ingest(
 ) -> None:
     """Ingest a memory, knowledge text, or knowledge file(s)."""
     tid, stid = resolve_scope_flags(database, collection, tenant_id, sub_tenant_id)
+    # The API takes an access list only on a knowledge text item. A memory has
+    # no ACL field and drops one, and a file upload refuses it.
+    if acl and (files or kind != "knowledge"):
+        what = "a file" if files else "a memory"
+        print_error(
+            f"--acl cannot be set on {what} at ingest: the API takes no access list there. Ingest it, then run "
+            "'hydradb update <id> --acl ...' with the id it prints. --acl at ingest is for --kind knowledge --text."
+        )
     if files:
         # Files are always knowledge sources. Reject every option that would be
         # silently ignored rather than storing the file the wrong way. Only
@@ -168,10 +182,17 @@ def ingest(
         _impl.do_ingest_knowledge_files(files, upsert=upsert, tenant_id=tid, sub_tenant_id=stid)
         return
     if kind == "knowledge":
+        if user_name:
+            print_error("--user-name applies to memories only; it cannot be combined with --kind knowledge.")
+        if markdown:
+            print_error("--markdown applies to memories only; it cannot be combined with --kind knowledge.")
         _impl.do_ingest_knowledge_text(
             _resolve_text_input(text),
             title=title,
             source_id=source_id,
+            infer=infer,
+            upsert=upsert,
+            acl=list(acl) if acl else None,
             tenant_id=tid,
             sub_tenant_id=stid,
         )
@@ -187,6 +208,45 @@ def ingest(
         tenant_id=tid,
         sub_tenant_id=stid,
     )
+
+
+def update(
+    source_id: str = typer.Argument(
+        metavar="ID", help="ID of the item to change (from 'hydradb list' or 'hydradb ingest')."
+    ),
+    acl: list[str] | None = typer.Option(
+        None,
+        "--acl",
+        help="Principal allowed to see the item, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Replaces the item's whole access list.",
+    ),
+    private: bool = typer.Option(False, "--private", help="Make the item visible to no principal."),
+    public: bool = typer.Option(False, "--public", help="Make the item visible to every caller."),
+    additional_metadata: str | None = typer.Option(
+        None,
+        "--additional-metadata",
+        help='JSON object to merge into the item\'s additional metadata, e.g. \'{"team": "atlas"}\'.',
+    ),
+    database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
+    collection: str | None = typer.Option(
+        None, "--collection", help="Collection that holds the item. Found for you when it is the default."
+    ),
+    tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
+    sub_tenant_id: str | None = typer.Option(None, "--sub-tenant-id", hidden=True),
+) -> None:
+    """Change who can see an item, or merge into its additional metadata."""
+    tid, stid = resolve_scope_flags(database, collection, tenant_id, sub_tenant_id)
+    if sum((bool(acl), private, public)) > 1:
+        print_error("Pass only one of --acl, --private and --public.")
+    principals = list(acl) if acl else [] if private else ["__public__"] if public else None
+    extra = None
+    if additional_metadata is not None:
+        try:
+            extra = json.loads(additional_metadata)
+        except json.JSONDecodeError as e:
+            print_error(f"--additional-metadata is not valid JSON: {e}.")
+        if not isinstance(extra, dict):
+            print_error('--additional-metadata must be a JSON object, e.g. \'{"team": "atlas"}\'.')
+    _impl.do_update(source_id, acl=principals, additional_metadata=extra, tenant_id=tid, sub_tenant_id=stid)
 
 
 def list_items(

@@ -164,6 +164,75 @@ class TestIngest:
         assert result["success_count"] == 2
         assert len(result["results"]) == 2
 
+    def test_ingest_knowledge_text_sends_the_acl_on_the_item(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1", acl=["alice@corp.com", "__public__"])
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item["acl"] == ["alice@corp.com", "__public__"]
+
+    def test_ingest_knowledge_text_without_acl_omits_it(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1")
+        assert "acl" not in json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"kind": "memory", "text": "x"}, {"kind": "knowledge", "documents": ("a.txt", b"a", None)}]
+    )
+    def test_ingest_refuses_an_acl_the_form_cannot_carry(self, kwargs):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        with pytest.raises(ValueError, match="knowledge text"):
+            w.context.ingest(acl=["alice@corp.com"], **kwargs)
+        assert "request" not in captured
+
+
+class TestUpdate:
+    def test_update_patches_the_metadata_route_with_the_whole_acl(self):
+        captured = {}
+        w = _wrapper_with_response(
+            {"success": True, "data": {"id": "k1", "updated": True}, "meta": {}}, captured=captured
+        )
+        result = w.context.update(id="k1", acl=["alice@corp.com", "bob@corp.com"], collection="c1")
+        req = captured["request"]
+        assert req.method == "PATCH" and req.url.path == "/context/k1/metadata"
+        assert json.loads(req.content) == {
+            "acl": ["alice@corp.com", "bob@corp.com"],
+            "collection": "c1",
+            "database": "db_test",
+        }
+        assert result == {"id": "k1", "updated": True}
+
+    def test_an_empty_acl_is_sent_as_an_empty_list(self):
+        """The API reads [] as private; it must not be dropped as unset."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", acl=[])
+        assert json.loads(captured["request"].content)["acl"] == []
+
+    def test_no_acl_leaves_it_out(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", additional_metadata={"team": "atlas"})
+        body = json.loads(captured["request"].content)
+        assert "acl" not in body and body["additional_metadata"] == {"team": "atlas"}
+
+    def test_update_is_sent_once_when_the_api_fails(self):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(500, json={"success": False, "error": {"message": "boom"}})
+
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="c1")
+        w._sdk = _SdkHydraDB(
+            token="x", base_url="http://test.local", httpx_client=httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        with pytest.raises(HydraDBClientError):
+            w.context.update(id="k1", acl=[])
+        assert len(calls) == 1
+
 
 class TestListFlatten:
     def test_list_flattens_inner(self):
@@ -471,7 +540,9 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class NewOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, request=None, request_options=None
+            ):
                 seen["called"] = ("new", cid, request)
                 return {}
 
@@ -482,7 +553,7 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class OldOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None, request_options=None):
                 seen["called"] = ("old", cid, request)
                 return {}
 
@@ -943,3 +1014,64 @@ def test_raw_query_retries_connect_error_and_honors_retry_after(monkeypatch):
     assert len(calls) == 3
     assert 0.9 <= delays[0] <= 1.1
     assert delays[1] == 3
+
+
+@pytest.mark.parametrize("warnings", [None, [], [{}]])
+def test_raw_non_query_without_diagnostics_returns_exact_data(warnings):
+    from hydradb_cli.hydra.client import _unwrap_payload
+
+    data = {"sources": []}
+    assert (
+        _unwrap_payload(
+            {
+                "success": True,
+                "data": data,
+                "meta": {"request_id": "transport-id", "warnings": warnings},
+            }
+        )
+        == data
+    )
+    assert data == {"sources": []}
+
+
+@pytest.mark.parametrize("sdk", [False, True])
+def test_warning_diagnostics_keep_their_request_id_on_both_transports(sdk):
+    from hydradb_cli.hydra.client import _unwrap_payload
+
+    warning = {"code": "acl_ignored_by_connector_enforcement", "message": "ignored"}
+    body = {
+        "success": True,
+        "data": {"databases": []},
+        "meta": {"request_id": "diagnostic-id", "warnings": [warning]},
+    }
+    result = _wrapper_with_response(body).databases.list() if sdk else _unwrap_payload(body)
+    assert result["request_id"] == "diagnostic-id"
+    assert result["warnings"] == [warning]
+    assert "request_id" not in body["data"]
+
+
+@pytest.mark.parametrize("warnings", [[], [{"code": "notice", "message": "notice"}]])
+@pytest.mark.parametrize("request_id", ["payload-id", None, 0])
+def test_raw_warning_metadata_never_replaces_payload_owned_request_id(warnings, request_id):
+    from hydradb_cli.hydra.client import _unwrap_payload
+
+    result = _unwrap_payload(
+        {
+            "success": True,
+            "data": {"request_id": request_id},
+            "meta": {"request_id": "transport-id", "warnings": warnings},
+        }
+    )
+    assert result["request_id"] == request_id
+    assert type(result["request_id"]) is type(request_id)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("warnings", [[], [{"code": "notice", "message": "notice"}]])
+def test_queries_keep_request_id_with_or_without_warning_diagnostics(monkeypatch, raw, warnings):
+    body = {"success": True, "data": {"chunks": []}, "meta": {"request_id": "query-id", "warnings": warnings}}
+    w = _wrapper_with_response(body)
+    if raw:
+        monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: httpx.Response(200, json=body))
+    result = w.context.query(query="hello", **({"table_limit": 1} if raw else {}))
+    assert result["request_id"] == "query-id"

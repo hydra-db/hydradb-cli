@@ -22,7 +22,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from hydradb_cli.hydra import HydraDBClientError
+from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.output import make_kv_table, make_table, print_error, print_result, spinner
 from hydradb_cli.utils.common import (
     get_wrapper,
@@ -338,6 +338,9 @@ def do_ingest_knowledge_text(
     *,
     title: str | None = None,
     source_id: str | None = None,
+    infer: bool = True,
+    upsert: bool | None = None,
+    acl: list[str] | None = None,
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
@@ -352,6 +355,9 @@ def do_ingest_knowledge_text(
             text=text,
             title=title,
             source_id=source_id,
+            infer=infer,
+            upsert=upsert,
+            acl=acl,
             database=tid,
             collection=stid,
         ),
@@ -452,6 +458,71 @@ def do_ingest_knowledge_files(
     print_result(result, fmt)
 
 
+# ── update ───────────────────────────────────────────────────────────────────
+
+
+def _stored_collection(wrapper: HydraDB, source_id: str, database: str) -> str:
+    """The collection ``source_id`` is stored in when it is in the default collection, read from its listed row.
+
+    ``PATCH /context/{id}/metadata`` needs the collection named, where every other
+    route falls back to the default, whose name the API generates.
+    """
+    listed = _execute(
+        "Finding the item's collection...",
+        lambda: wrapper.context.list(kind="all", ids=[source_id], database=database),
+    )
+    rows = (listed.get("sources") or []) if isinstance(listed, dict) else []
+    collection = next((r.get("collection") for r in rows if isinstance(r, dict) and r.get("id") == source_id), None)
+    if not collection:
+        print_error(
+            f"'{source_id}' is not in the default collection of database '{database}'. Pass the collection "
+            "that holds it with --collection ('hydradb database collections' lists them). Nothing was updated."
+        )
+    return collection
+
+
+def do_update(
+    source_id: str,
+    *,
+    acl: list[str] | None = None,
+    additional_metadata: dict[str, Any] | None = None,
+    tenant_id: str | None = None,
+    sub_tenant_id: str | None = None,
+) -> None:
+    if not source_id.strip():
+        print_error("ID cannot be empty.")
+    if acl is None and not additional_metadata:
+        print_error("Nothing to update: pass --acl, --private, --public or --additional-metadata.")
+
+    tid = require_tenant_id(tenant_id)
+    wrapper = get_wrapper()
+    stid = resolve_sub_tenant_id(sub_tenant_id) or _stored_collection(wrapper, source_id, tid)
+
+    result = _execute(
+        "Updating...",
+        lambda: wrapper.context.update(
+            id=source_id,
+            acl=acl,
+            additional_metadata=additional_metadata or None,
+            database=tid,
+            collection=stid,
+        ),
+    )
+    if result.get("updated") is not True:
+        print_error(f"HydraDB did not confirm an update for '{source_id}'.")
+
+    def fmt(r: dict):
+        lines = [f"[green]✓[/green] Updated [bold]{escape(source_id)}[/bold] in collection {escape(stid)}"]
+        if r.get("acl_updated"):
+            lines.append(f"[cyan]Access list:[/cyan] {escape(', '.join(acl or [])) or 'private (no principal)'}")
+        keys = r.get("additional_metadata_keys") or []
+        if keys:
+            lines.append(f"[cyan]Additional metadata:[/cyan] {escape(', '.join(keys))}")
+        return Panel("\n".join(lines), border_style="green", padding=(0, 1))
+
+    print_result(result, fmt)
+
+
 # ── list ─────────────────────────────────────────────────────────────────────
 
 
@@ -511,6 +582,9 @@ def do_list(
             footer_parts.append(f"Next page: --page {current + 1}")
         if footer_parts:
             parts.append(Text("  " + "  |  ".join(footer_parts), style="dim"))
+        hidden = sum(1 for item in items if item.get("metadata") or item.get("additional_metadata"))
+        if hidden:
+            parts.append(Text(f"  {hidden} item(s) have metadata hidden here; -o json shows it.", style="dim"))
         return Group(*parts)
 
     print_result(result, fmt)
@@ -540,13 +614,8 @@ def do_inspect(
         with spinner("Fetching content..."):
             result = wrapper.context.inspect(id=source_id, mode=mode, acl=acl, database=tid, collection=stid)
     except HydraDBClientError as e:
-        if e.status_code == 404:
-            print_error(
-                f"Source '{source_id}' not found. This can happen if the file was uploaded "
-                f"under a different collection. Try specifying --sub-tenant-id explicitly."
-            )
-        else:
-            handle_api_error(e)
+        hint = "The source may be in a different collection; pass --collection." if e.status_code == 404 else None
+        handle_api_error(e, hint)
         return
     except httpx.RequestError as e:
         handle_network_error(e)

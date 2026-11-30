@@ -26,6 +26,9 @@ ENV_BASE_URL = "HYDRADB_BASE_URL"
 # rather than failing, which is the hardest kind of mistake to notice.
 ENV_GRAPH_COLLECTION = "HYDRADB_GRAPH_COLLECTION"
 DEFAULT_GRAPH_COLLECTION = "default"
+# How long one request may wait for the API. The MCP server reads the same name.
+ENV_TIMEOUT_SECONDS = "HYDRADB_TIMEOUT_SECONDS"
+DEFAULT_TIMEOUT_SECONDS = 60.0
 
 # Back-compat aliases for the historical constant names used elsewhere/in tests.
 ENV_TENANT_ID = ENV_DATABASE

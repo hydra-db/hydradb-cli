@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
+from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.main import app
 
 runner = CliRunner()
@@ -314,7 +315,7 @@ def test_collection_delete_requires_confirmation():
 
 def test_load_chunks_and_merges(tmp_path):
     _auth()
-    rows = [{"ext_id": str(i), "name": f"U{i}"} for i in range(250)]
+    rows = [{"ext_id": i, "name": f"U{i}"} for i in range(250)]
     path = tmp_path / "rows.json"
     path.write_text(json.dumps(rows))
 
@@ -328,8 +329,209 @@ def test_load_chunks_and_merges(tmp_path):
 
     assert result.exit_code == 0
     assert w.graph.query.call_count == 3  # 100 + 100 + 50
-    # MERGE on a caller-owned key, so a load that fails part-way is re-runnable.
-    assert "MERGE (n:Person {ext_id: row.ext_id})" in w.graph.query.call_args.kwargs["query"]
+    # MERGE on the integer id with no label, then SET one label and each
+    # property: the only node upsert shape HydraDB accepts. Re-runnable.
+    assert w.graph.query.call_args.kwargs["query"] == (
+        "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id, n.name = row.name"
+    )
+
+
+def _load(tmp_path, rows, key="ext_id", error=None, chunk=500):
+    """Run `graph load` on rows with a mocked wrapper; return (result, wrapper).
+
+    ``error`` is raised by the wrapper's query call, as the API refusing it.
+    """
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps(rows))
+    w = _wrapper()
+    if error is not None:
+        w.graph.query.side_effect = error
+    args = ["graph", "load", str(path), "--label", "Person", "--key", key, "--chunk", str(chunk)]
+    with _patch(w):
+        result = runner.invoke(app, args, env=_WIDE)
+    return result, w
+
+
+@pytest.mark.parametrize("value", ["L7", 7.5, True, -5, ["a"]])
+def test_load_sends_a_merge_key_that_is_not_a_whole_number(tmp_path, value):
+    """The previous graph engine stores these as ids, so the API decides, not the CLI."""
+    result, w = _load(tmp_path, [{"ext_id": 1}, {"ext_id": value}])
+
+    assert result.exit_code == 0, result.output
+    assert w.graph.query.call_args.kwargs["params"] == {"rows": [{"ext_id": 1}, {"ext_id": value}]}
+
+
+_STAGING_REFUSAL = (
+    "query failed: run the query engine Cypher: Neo.ClientError.Statement.InvalidSyntax "
+    "(OpenCypher query is not supported yet: UNWIND row 0 field ext_id must be a non-negative integer)"
+)
+
+
+def test_load_hints_at_whole_number_ids_when_the_api_refuses_a_string_key(tmp_path):
+    result, w = _load(
+        tmp_path, [{"ext_id": "L1"}, {"ext_id": 2}, {"ext_id": "L3"}], error=HydraDBClientError(400, _STAGING_REFUSAL)
+    )
+
+    assert result.exit_code == 1
+    text = _text(result)
+    assert "HTTP 400" in text
+    assert "field ext_id must be a non-negative integer" in text
+    assert "This graph engine needs whole-number ids" in text
+    assert "Other values at row index: 0, 2." in text
+    assert "were loaded" not in text
+    w.graph.query.assert_called_once()
+
+
+def test_load_hint_names_the_rows_loaded_before_the_refused_batch(tmp_path):
+    rows = [{"ext_id": 1}, {"ext_id": 2}, {"ext_id": "L3"}]
+    error = HydraDBClientError(400, _STAGING_REFUSAL)
+    result, w = _load(tmp_path, rows, chunk=2, error=[[], error])
+
+    assert result.exit_code == 1
+    text = _text(result)
+    assert "Other values at row index: 2." in text
+    assert "The first 2 row(s) were loaded." in text
+    assert w.graph.query.call_count == 2
+
+
+def test_load_gives_no_id_hint_when_every_key_is_a_whole_number(tmp_path):
+    result, _ = _load(tmp_path, [{"ext_id": 1}], error=HydraDBClientError(400, "UNWIND row 0 field x must be scalar"))
+
+    assert result.exit_code == 1
+    assert "must be scalar" in _text(result)
+    assert "whole-number" not in _text(result)
+
+
+def test_load_gives_no_id_hint_on_an_error_that_is_not_a_refusal(tmp_path):
+    result, _ = _load(tmp_path, [{"ext_id": "L1"}], error=HydraDBClientError(500, "internal error"))
+
+    assert result.exit_code == 1
+    assert "HTTP 500" in _text(result)
+    assert "whole-number" not in _text(result)
+
+
+def test_load_sends_rows_with_different_fields_and_sets_every_field(tmp_path):
+    """The previous engine stores a missing field as no property; the newer one refuses the batch itself."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "name": "A"}, {"ext_id": 2, "age": 3}])
+
+    assert result.exit_code == 0, result.output
+    assert w.graph.query.call_args.kwargs["query"] == (
+        "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id, n.name = row.name, "
+        "n.age = row.age"
+    )
+
+
+@pytest.mark.parametrize("value", [None, ["x", "y"]])
+def test_load_sends_a_null_or_list_value(tmp_path, value):
+    """The previous engine stores both; the newer engine refuses them itself."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "tags": value}])
+
+    assert result.exit_code == 0, result.output
+    w.graph.query.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("value", "kind"),
+    [({"a": 1}, "a JSON object"), (2**63, "64-bit range"), (float("nan"), "not a finite number")],
+)
+def test_load_rejects_a_value_every_engine_refuses_or_changes(tmp_path, value, kind):
+    """Every engine refuses an object and NaN, and stores a wider integer as another number."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "tags": "a"}, {"ext_id": 2, "tags": value}])
+
+    assert result.exit_code == 1
+    text = _text(result)
+    assert "Row index 1" in text
+    assert "'tags'" in text
+    assert kind in text
+    w.graph.query.assert_not_called()
+
+
+def test_load_accepts_every_supported_value_type(tmp_path):
+    result, w = _load(tmp_path, [{"ext_id": 1, "name": "A", "ok": True, "score": 1.5, "n": -3}])
+
+    assert result.exit_code == 0
+    w.graph.query.assert_called_once()
+
+
+def test_load_warns_when_an_id_field_differs_from_the_key(tmp_path):
+    """The node id comes from --key; a different `id` field is not loaded."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "id": 1, "name": "A"}, {"ext_id": 2, "id": 99, "name": "B"}])
+
+    assert result.exit_code == 0
+    text = _text(result)
+    assert "Row index 1" in text
+    assert "'id' field differs" in text
+    assert w.graph.query.call_args.kwargs["query"] == (
+        "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id, n.name = row.name"
+    )
+
+
+def test_load_warns_on_stderr_in_json_mode(tmp_path):
+    """--output json keeps the warning: it goes to stderr, stdout stays the result."""
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps([{"ext_id": 1, "id": 99, "name": "A"}]))
+    w = _wrapper()
+    with _patch(w):
+        result = CliRunner().invoke(
+            app, ["--output", "json", "graph", "load", str(path), "--label", "Person", "--key", "ext_id"], env=_WIDE
+        )
+
+    assert result.exit_code == 0
+    assert "'id' field differs" in result.stderr
+    assert "differs" not in result.stdout
+
+
+def test_load_warns_when_a_boolean_id_equals_the_key_numerically(tmp_path):
+    """True == 1 in Python, but a boolean id is not the integer key."""
+    result, _ = _load(tmp_path, [{"ext_id": 1, "id": True, "name": "A"}])
+
+    assert result.exit_code == 0
+    assert "'id' field differs" in _text(result)
+
+
+def test_load_does_not_warn_when_the_id_field_matches_the_key(tmp_path):
+    result, w = _load(tmp_path, [{"ext_id": 1, "id": 1}, {"ext_id": 2, "id": 2}])
+
+    assert result.exit_code == 0
+    assert "differs" not in _text(result)
+    w.graph.query.assert_called_once()
+
+
+def test_load_accepts_id_as_the_key(tmp_path):
+    result, w = _load(tmp_path, [{"id": 0, "name": "A"}, {"id": 7, "name": "B"}], key="id")
+
+    assert result.exit_code == 0
+    assert "differs" not in _text(result)
+    assert w.graph.query.call_args.kwargs["query"] == (
+        "UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name"
+    )
+
+
+def test_load_rejects_a_property_name_that_is_not_an_identifier(tmp_path):
+    """Property names are written into the query text, like the label."""
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps([{"ext_id": 1, "first-name": "A"}]))
+
+    w = _wrapper()
+    with _patch(w):
+        result = runner.invoke(app, ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"], env=_WIDE)
+
+    assert result.exit_code == 1
+    assert "first-name" in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def test_load_rejects_a_null_merge_key(tmp_path):
+    """Every engine refuses to merge a node on a null id."""
+    result, w = _load(tmp_path, [{"ext_id": 1}, {"ext_id": None}])
+
+    assert result.exit_code == 1
+    assert "non-null value for the merge key 'ext_id'" in _text(result)
+    assert "row index: 1" in _text(result)
+    w.graph.query.assert_not_called()
 
 
 def test_load_rejects_rows_missing_the_merge_key(tmp_path):
@@ -429,7 +631,7 @@ def test_load_rejects_an_unsafe_label(tmp_path):
 def test_load_refuses_oversized_batches_before_sending_any(tmp_path):
     """An all-or-nothing check: a load must not half-apply then fail."""
     _auth()
-    rows = [{"ext_id": str(i), "pad": "x" * 500} for i in range(2000)]
+    rows = [{"ext_id": i, "pad": "x" * 500} for i in range(2000)]
     path = tmp_path / "rows.json"
     path.write_text(json.dumps(rows))
 
@@ -442,7 +644,7 @@ def test_load_refuses_oversized_batches_before_sending_any(tmp_path):
         )
 
     assert result.exit_code == 1
-    assert "Nothing was loaded" in _text(result)
+    assert "request cap" in _text(result)
     w.graph.query.assert_not_called()
 
 
