@@ -15,6 +15,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
   - [Scope options](#scope-options)
   - [query](#query)
   - [ingest](#ingest)
+  - [update](#update)
   - [list / inspect / relations / subgraph / verify](#list--inspect--relations--subgraph--verify)
   - [delete](#delete)
   - [database](#database)
@@ -320,7 +321,7 @@ Human output shows its chunks after the numbered results, each labelled `linked`
 because they come from graph links rather than ranking.
 Whichever flag sets them, each setting is sent once under its new name,
 `query_explicit_relations` and `additional_graph_context`. A server that
-predates the rename (hydradb-application #3665) ignores both settings.
+predates the rename (hydradb-application #3711) ignores both settings.
 
 Published SDK schemas do not expose all unified or canonical request fields.
 The CLI keeps supported legacy calls on the SDK and uses its existing raw v2
@@ -392,6 +393,7 @@ There is no content classifier, and disabling enrichment does not select a corpu
 | `--infer` / `--no-infer` | Additional memory enrichment (default on); disabling it leaves entity/graph processing enabled |
 | `--markdown` | Treat text as markdown |
 | `--upsert` / `--no-upsert` | Update existing items with the same id (default on) |
+| `--acl` | Principal allowed to see the item, repeatable. Split knowledge text or unified context items. Omit to leave the item unrestricted |
 
 ```bash
 hydradb ingest --text "User prefers dark mode and weekly email summaries"
@@ -399,6 +401,7 @@ hydradb ingest --text "Raw meeting notes..." --no-infer --title "Meeting Notes"
 hydradb ingest --type knowledge --text "Q4 pricing: Starter $29, Pro $79" --title "Pricing"
 hydradb ingest --type knowledge --text '# Markdown is ordinary text here'
 hydradb ingest ./notes.md
+hydradb ingest --type knowledge --text "Board notes" --acl alice@corp.com --acl 'group:google:eng@corp.com'
 hydradb ingest ./contract.pdf ./notes.docx
 echo "piped note" | hydradb ingest
 ```
@@ -412,7 +415,8 @@ On a **unified database** `ingest` sends one JSON context item (exactly one of
 `--text` or `--conversation-file`) and never a `type`. Files and `--type` are
 refused there with a message; `--markdown` is accepted and left out of the item,
 which has no markdown field; `--user-name` names the speaker.
-These options apply there and are refused on a split database:
+These options apply there. Except for `--acl` on split knowledge text, they are
+refused on a split database:
 
 | Option | Description |
 |--------|-------------|
@@ -434,6 +438,38 @@ hydradb ingest --conversation-file ./chat.json --context-id chat-w1 --forceful-r
 
 The 202 lists each item as `results[].source_id`, which is its context id;
 poll it with `hydradb verify <context id>`.
+
+On a split database, the API takes an access list at ingest only for knowledge text.
+`--acl` with a split memory or a file is rejected: ingest it, then set its access list
+with `hydradb update <id> --acl ...`. Unified context items accept `--acl` at ingest.
+
+---
+
+### update
+
+Changes who can see an item, or merges into its additional metadata. The change is sent
+once.
+
+| Option | Description |
+|--------|-------------|
+| `--acl` | Principal allowed to see the item, repeatable. Replaces the whole access list |
+| `--private` | Makes the item visible to no principal |
+| `--public` | Makes the item visible to every caller |
+| `--additional-metadata` | JSON object merged into the item's additional metadata |
+| `--collection` | Collection that holds the item. Found for you when it is the default collection |
+
+```bash
+hydradb update source_abc123 --acl alice@corp.com --acl 'group:google:eng@corp.com'
+hydradb update source_abc123 --private
+hydradb update source_abc123 --public
+hydradb update source_abc123 --additional-metadata '{"team": "atlas"}'
+hydradb update mem_abc123 --acl alice@corp.com --collection support
+```
+
+`--acl` sends the complete list, so to add a third principal you pass all three. Pass only
+one of `--acl`, `--private` and `--public`. An item outside the default collection needs
+`--collection`. `query`, `list`, `inspect`, `relations` and `subgraph` take the same `--acl`
+to answer as those principals.
 
 ---
 
@@ -505,7 +541,7 @@ hydradb database delete old-database --yes
 
 ### graph (Cypher / BYOG)
 
-Full **Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/graph-collections-byog)).
+**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/graph-collections-byog)).
 
 This is a **separate store** from memories and knowledge, and nothing crosses between them: `hydradb query` cannot see graph data, and `hydradb graph query` cannot see memories. Each collection is an independent graph; a query sees exactly one and never another's data.
 
@@ -513,52 +549,100 @@ This is a **separate store** from memories and knowledge, and nothing crosses be
 |---------|--------------|-------------|
 | `graph query <cypher>` | Runs Cypher against one collection | `--param k=v`, `--params-json`, `--database`, `--collection` |
 | `graph collections` | Lists the graphs in a graph database | `--database` |
-| `graph load <file.json>` | Chunked, re-runnable bulk import | `--label`, `--key`, `--chunk` |
+| `graph load <file.json>` | Chunked, re-runnable bulk import of nodes | `--label`, `--key`, `--chunk` |
 | `graph database create <name>` | Creates a graph database (ready immediately) | — |
 | `graph database delete <name>` | Drops a database and every collection in it | `--yes` / `-y` |
 | `graph collection delete <name>` | Drops one collection and its data | `--database`, `--yes` / `-y` |
 
 ```bash
+# Write: an edge between two nodes with integer ids
+hydradb graph query "MERGE (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})"
+
 # Read
 hydradb graph query "MATCH (p:Person) RETURN p.name AS name ORDER BY name"
 
 # Parameters — always prefer these over string-building
-hydradb graph query "MATCH (p:Person {name: \$n})-[:KNOWS*1..3]->(f) RETURN DISTINCT f.name AS name" \
+hydradb graph query "MATCH (p:Person {name: \$n})-[:KNOWS*1..3]->(f:Person) RETURN DISTINCT f.name AS name" \
   --param n=Alice
 
-# What is actually in here? There is no schema command — ask the graph itself.
-hydradb graph query "MATCH (n) UNWIND labels(n) AS l RETURN l, count(*) AS c ORDER BY l"
-
-# Bulk import: chunked to fit the request cap, MERGEd so a re-run is safe
+# Bulk import: the --key value becomes the node id. Use whole numbers.
 hydradb graph load people.json --label Person --key ext_id
 
 # JSON out — the rows verbatim, so jq works directly
 hydradb graph query "MATCH (p:Person) RETURN p.name AS name" --output json | jq '.[].name'
 ```
 
-Collections **auto-create on first write**, so there is no create-collection command.
+A collection is created by its first write, so there is no create-collection command.
+
+**Supported Cypher.** HydraDB is moving graph collections to an engine that supports the
+subset of openCypher below. The server refuses other queries with a 400 error before it
+changes anything. A deployment that has not moved yet runs the previous engine. It accepts
+more Cypher and string ids, and refuses `EXISTS { ... }`, and the ends of a `CREATE` or `MERGE` edge
+pattern become new nodes there rather than matching existing ids. `graph load` works on
+both.
+
+Writes:
+
+- Every node has an integer `id` property. String ids are refused.
+- Create one node with `CREATE (:Person {id: 5, name: 'Ada'})`. A `MERGE` of one node
+  is refused: upsert nodes with the batch shape below.
+- Create or merge edges as one-hop patterns:
+  `CREATE (:Person {id: 1})-[:KNOWS]->(:Person {id: 2})` or
+  `MERGE (a:Person {id: 1})-[:KNOWS]->(b:Person {id: 2})`.
+- Upsert nodes in a batch. Use exactly one label, and set it with `SET`:
+  `UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name`.
+- Create edges in a batch, with no labels or properties in the pattern:
+  `UNWIND $edges AS e CREATE (a {id: e.src})-[:KNOWS]->(b {id: e.dst})`. A re-run of
+  the same batch does not add edges. A single `CREATE` of an edge adds a new edge each
+  time it runs.
+- Update by id: `MATCH (n:Person {id: 1}) SET n.age = 31`.
+- Delete: `MATCH (n:Person) DETACH DELETE n`, `DELETE r` on a typed relationship, or many
+  nodes with `UNWIND $rows AS row MATCH (n {id: row.id}) DETACH DELETE n` and
+  `{"rows": [{"id": 4}]}`.
+- An edge to an `id` that does not exist creates a node with that `id` and no label.
+  Load nodes before their edges.
+- If you write an existing `id` with a second label, the node gets both labels.
+- Refused: a node without an integer id (`CREATE (:Person {name: 'a'})`), `CREATE ... RETURN ...`,
+  `MATCH (a), (b) CREATE (a)-[:R]->(b)`, `SET n = $map`, `SET n += row.props`, two labels in
+  one upsert (`SET n:A:B`), `FOREACH`, writes inside `CALL { ... }`, and
+  `UNWIND $ids AS id MATCH (n {id: id}) ...` (send row maps instead).
+
+Reads:
+
+- Supported: `MATCH` with labels and properties, typed traversal (also bounded
+  variable-length, `-[:KNOWS*1..3]->`), `WHERE` (also `IN`), `OPTIONAL MATCH`, `WITH`,
+  `ORDER BY` / `SKIP` / `LIMIT`, `count` / `sum` / `avg` / `collect` / `min` / `max`, `CASE`,
+  `EXISTS { ... }`, string functions, `type()`, `id()`, `labels()`, `keys()`,
+  `properties()`, parameters, map and list literals, and read-only `CALL { ... }`
+  subqueries.
+- Refused: `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath`, and
+  untyped relationship patterns such as `(a)--(b)` or `()-[r]->()`.
+- A read that starts with `UNWIND` unwinds a list of plain values, not maps, such as
+  `UNWIND $ids AS i MATCH (p:Person {id: i}) RETURN p.name AS name`.
+
+There is no schema command. Ask the graph what it holds:
+`MATCH (n) UNWIND labels(n) AS l RETURN l, count(*) AS c ORDER BY l`.
+
+**Deletes.** A collection leaves the list when its delete succeeds. A very large
+collection can need a retry: the command fails, and the next run continues where it
+stopped. The storage is retained. Do not write to a collection while you delete it: a write at the same time
+can survive the delete.
 
 **The CLI does not inspect your Cypher.** There is no `--read-only` flag and no local
-pre-rejection of unsupported constructs: both would mean classifying Cypher text
-client-side, a heuristic that can only agree with the server or be wrong — and being
-wrong means refusing a query HydraDB would have run. Your query is sent verbatim and
-the server rules on it.
+pre-rejection of unsupported constructs. Your query is sent verbatim and the server
+rules on it.
 
-The request cap and the `graph load` label/merge-key rules *are* checked locally,
-because those are transport and string-building facts the client owns rather than
-rules about what Cypher means.
-
-**Differences from Neo4j.** Each of these is rejected *before* execution, so a rejected
-query changes nothing and fails identically on retry:
-
-- Procedure calls (`CALL db.*`, `CALL apoc.*`) are rejected **by the server**, before it executes anything — `CALL { ... }` subqueries are fine. There is no schema command and no `apoc.meta.schema()`; discover a collection's structure by querying it, as above.
-- `LOAD CSV` is rejected — pass rows through parameters, or use `graph load`.
-- Existence checks are bare pattern predicates (`WHERE (p)-[:KNOWS]->()`); `EXISTS { ... }` and `exists()` are not accepted.
-- `shortestPath` belongs in `RETURN`/`WITH`, not `MATCH p = ...`, and must be directed.
-- `EXPLAIN` / `PROFILE` **execute** the query rather than planning it.
+The request cap and the `graph load` rules *are* checked locally: the label, the key and
+every property name must be identifiers, every row must have a `--key` value that is not
+null, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit
+range. A row whose `id` field differs from `--key` gets a warning: the node id is the
+`--key` value. A `--key` value that is not a non-negative integer is sent: the previous
+engine stores it, and the newer engine refuses the load with a hint that it needs
+whole-number ids.
 
 Requests are capped at 256 KiB (enforced locally, before upload) and large result sets
 are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $limit`.
+
 ### connectors
 
 Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
@@ -696,6 +780,7 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`) | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
 | `HYDRADB_OUTPUT` | Default output format — `human` or `json` | — |
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |
+| `HYDRADB_TIMEOUT_SECONDS` | How long one request waits for the API before the command fails (default `60`) | none |
 | `HYDRADB_CONNECTOR_CREDENTIALS` | Connector credentials as a JSON object, for non-interactive `connectors create` | — |
 
 `HYDRADB_GRAPH_COLLECTION` deliberately does **not** fall back to

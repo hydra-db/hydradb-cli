@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.3 - 2026-11-28
+
+### Added
+
+- `hydradb update <id>` changes who can see an item, or merges into its additional metadata, with `PATCH /context/{id}/metadata` sent once. `--acl` (repeatable, spelled as on the read commands) replaces the whole access list, `--private` sends an empty list, which the API reads as private, and `--public` sends `__public__`. `--additional-metadata` takes a JSON object. The route needs the collection named, so without `--collection` the CLI reads the item's collection from its row in the default collection, as the MCP server's `hydradb_update` does.
+- `hydradb ingest --kind knowledge --text ... --acl <principal>` sets the item's access list at ingest. The API takes no access list for a memory, which it would store unrestricted, or for a file, whose metadata refuses the key, so `--acl` with either is rejected and the error says to use `hydradb update` after ingest.
+
+### Changed
+
+- **`hydradb graph` now documents the Cypher that HydraDB graph collections support (ENG-3448).** Graph collections are moving to a graph engine that supports a subset of openCypher, and `graph load` works on it and on the previous engine. Nodes use integer `id` properties. Writes are a `CREATE` of one node with an integer `id`, one-hop edge patterns, or a batched node upsert (`UNWIND $rows AS row MERGE (n {id: row.id}) SET n:Person, n.name = row.name`). `nodes()`, `relationships()`, `startNode()`, `endNode()`, `shortestPath` and untyped relationships are refused. The README and `graph query --help` list the supported and refused shapes.
+
+  `graph load` now builds the supported upsert shape: `MERGE (n {id: row.<key>}) SET n:<Label>, n.<prop> = row.<prop>, ...`. The old `MERGE (n:<Label> {<key>: row.<key>}) SET n += row` is refused by the server. The `--key` value becomes the node id, so every row must have one that is not null. Every property name must be an identifier, and no value may be an object, a NaN or infinity, or an integer outside the 64-bit range. All are checked before anything is sent, and the error names the row. A row whose `id` field differs from `--key` gets a warning. Anything else is sent and the server rules on it: the previous engine stores string ids, rows with different fields, null and lists, and the newer engine refuses them. When the server refuses a load whose `--key` values are not all non-negative integers, the error adds a hint that the graph engine needs whole-number ids and names those rows.
+
+## 0.2.2 - 2026-11-28
+
+### Fixed
+
+- Every API error now shows the HTTP status and the server's own message, for example `Authentication failed (HTTP 401): malformed API key`. Before, 401, 403, 429 and some 404 and 500 errors printed fixed text in place of both.
+- A write (ingest, delete, database create and the connector writes) is sent once when the API answers 5xx. The SDK's retries had sent it up to three times, though the first attempt may already have been applied.
+- A non-JSON answer with a 2xx status, such as a proxy's HTML page, now fails with an error that names what came back. Before, `feedback`, `subgraph`, `graph` and the connector catalogue printed it as the result and exited 0.
+- `query --title` keeps the `request_id` in its result, as every other query does, so `hydradb feedback` works on it.
+- `ingest --kind knowledge --text` now sends `--no-upsert` and `--no-infer`, and refuses `--user-name` and `--markdown`, which apply to memories only. Before, it accepted all four and dropped them.
+- The human `list` output says when an item's metadata is hidden and that `-o json` shows it.
+- `hydradb-sdk` is pinned exactly to 2.1.7, as the comment on the dependency always said. It was a range.
+
+### Added
+
+- `HYDRADB_TIMEOUT_SECONDS` sets how long one request waits for the API before the command fails. The default is 60 seconds, and the MCP server reads the same name.
+
 ## Unreleased
 
 ### Added
@@ -41,7 +70,7 @@
 ### Fixed
 
 - **`ingest --markdown` is accepted on every ingest path.** It is sent only as a split memory's `is_markdown`, as before. Knowledge text, file uploads and unified context items have no markdown field, so there it is accepted without a notice and the request is the one sent without it. File ingest no longer rejects it.
-- **Renamed `/query` settings are sent once, under their new names.** `--query-explicit-relations` and its aliases `--follow-forceful-relations` and `--query-forceful-relations` send `query_explicit_relations`; `--additional-graph-context` and its aliases `--additional-context` and `--context` send `additional_graph_context`. No legacy field name is sent, so a server without the rename (hydradb-application #3665) ignores both settings.
+- **Renamed `/query` settings are sent once, under their new names.** `--query-explicit-relations` and its aliases `--follow-forceful-relations` and `--query-forceful-relations` send `query_explicit_relations`; `--additional-graph-context` and its aliases `--additional-context` and `--context` send `additional_graph_context`. No legacy field name is sent, so a server without the rename (hydradb-application #3711) ignores both settings.
 - **`query` leaves `type` and `recency_bias` to the server unless you pass them.** Every split query sent `type: all` and `recency_bias: 0.6`, and every unified query sent `recency_bias: 0.6`, so an existing split database searched a wider corpus with a stronger recency tilt than with the released CLI. Without `--type` and `--recency-bias` the request now carries neither, as the released CLI did, and the server applies its own default for the database's layout. A value you pass is sent as given.
 - **The scope notice appears only when a default chose the scope.** The `scope` record printed on stderr (and merged into `--output json`) on every context command, including when `--database` and `--collection` were both passed. It is now printed and merged only when the database or the collection came from a default; stdout stays one JSON document either way.
 - **Conflicting retrieval hints fail instead of dropping one.** `query --context old --additional-graph-context new` sent only `new` and discarded `old` behind a deprecation warning. Two hint flags with different values now exit 1 with a conflict message, as `--type` and `--kind` do; the same value for both is still accepted.

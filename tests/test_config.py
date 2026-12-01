@@ -3,6 +3,7 @@
 import json
 
 import pytest
+import typer
 
 import hydradb_cli.config
 from hydradb_cli.config import (
@@ -11,6 +12,7 @@ from hydradb_cli.config import (
     ENV_BASE_URL,
     ENV_SUB_TENANT_ID,
     ENV_TENANT_ID,
+    ENV_TIMEOUT_SECONDS,
     clear_config,
     get_api_key,
     get_base_url,
@@ -19,6 +21,7 @@ from hydradb_cli.config import (
     get_tenant_id,
     save_config,
 )
+from hydradb_cli.utils.common import get_timeout_seconds
 
 
 @pytest.fixture(autouse=True)
@@ -239,3 +242,20 @@ class TestCorruptConfig:
         clean_config.write_text("not valid json{{{")
         assert get_api_key() is None
         assert get_tenant_id() is None
+
+
+class TestTimeoutSeconds:
+    def test_defaults_to_sixty_seconds(self, monkeypatch):
+        monkeypatch.delenv(ENV_TIMEOUT_SECONDS, raising=False)
+        assert get_timeout_seconds() == 60.0
+
+    def test_env_sets_it(self, monkeypatch):
+        monkeypatch.setenv(ENV_TIMEOUT_SECONDS, "2.5")
+        assert get_timeout_seconds() == 2.5
+
+    @pytest.mark.parametrize("raw", ["0", "-1", "soon", "nan", "inf"])
+    def test_refuses_a_value_that_is_not_a_positive_number(self, monkeypatch, capsys, raw):
+        monkeypatch.setenv(ENV_TIMEOUT_SECONDS, raw)
+        with pytest.raises(typer.Exit):
+            get_timeout_seconds()
+        assert ENV_TIMEOUT_SECONDS in capsys.readouterr().err

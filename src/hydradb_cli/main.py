@@ -9,6 +9,7 @@ Usage:
 Canonical commands:
     query      Retrieve knowledge or memories
     ingest     Store memories or knowledge (text or files)
+    update     Change who can see an item, or its metadata
     list       List ingested sources and memories
     inspect    Fetch a source's content
     delete     Delete memories or knowledge sources
@@ -87,6 +88,7 @@ def main(
 # ── Canonical commands ───────────────────────────────────────────────────────
 app.command(name="query", help="Retrieve knowledge or memories.")(canonical.query)
 app.command(name="ingest", help="Store memories or knowledge (text or files).")(canonical.ingest)
+app.command(name="update", help="Change who can see an item, or merge into its metadata.")(canonical.update)
 app.command(name="list", help="List ingested sources and memories.")(canonical.list_items)
 app.command(name="inspect", help="Fetch a source's content by ID.")(canonical.inspect)
 app.command(name="delete", help="Delete memories or knowledge sources.")(canonical.delete)
