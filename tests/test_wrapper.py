@@ -143,7 +143,8 @@ class TestIngest:
         """OSS-70: an app_knowledge item with no kind is chunked as its raw JSON
         record, including the acl_* fields the server stamps on it. A
         knowledge_base item is rendered from its fields, so the text goes in
-        app_fields.body_text and the chunk holds the title and the text only."""
+        app_fields.body_text and the chunk holds the title and the text only.
+        content.text stays, because inspect returns it as the stored text."""
         captured = {}
         w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
         w.context.ingest(kind="knowledge", text="Q4 pricing", title="Pricing", source_id="k1")
@@ -151,6 +152,7 @@ class TestIngest:
         assert item == {
             "id": "k1",
             "title": "Pricing",
+            "content": {"text": "Q4 pricing"},
             "app_kind": "knowledge_base",
             "app_fields": {"body_text": "Q4 pricing"},
         }

@@ -392,6 +392,7 @@ def test_knowledge_text_ingest_sends_accepted_keys(ok):
     assert item == {
         "id": "k1",
         "title": "Ledger",
+        "content": {"text": "ledger text"},
         "app_kind": "knowledge_base",
         "app_fields": {"body_text": "ledger text"},
     }
