@@ -380,7 +380,14 @@ class _Context(_Resource):
         elif kind == "knowledge" and documents is None and text is not None:
             # Text/structured knowledge -> app_knowledge so a client-supplied id
             # survives verbatim as the source_id (empty id -> server mints one).
-            item: dict[str, Any] = {"id": source_id or "", "content": {"text": text}}
+            # The server chunks an item with no kind as its whole JSON record,
+            # acl_* fields included. A knowledge_base item is rendered from its
+            # fields instead, so search returns the title and text (OSS-70).
+            item: dict[str, Any] = {
+                "id": source_id or "",
+                "app_kind": "knowledge_base",
+                "app_fields": {"body_text": text},
+            }
             if title:
                 item["title"] = title
             # The API infers by default, so only a refusal needs sending.
