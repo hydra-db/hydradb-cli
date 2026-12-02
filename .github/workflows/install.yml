@@ -1,0 +1,64 @@
+name: Installer
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - install
+      - install.sh
+      - tests/install/**
+      - .github/workflows/install.yml
+  push:
+    branches: [main]
+    paths:
+      - install
+      - install.sh
+      - tests/install/**
+      - .github/workflows/install.yml
+  # The installer depends on distribution images, GitHub releases and PyPI,
+  # which change without a commit here.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  same-file:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # cli.hydradb.com/install serves `install`; the README links install.sh.
+      - name: install and install.sh are the same file
+        run: cmp install install.sh
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run shellcheck
+        run: shellcheck install.sh tests/install/run.sh
+
+  containers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - u24-pip
+          - u24-pip-venv
+          - u24-pipx
+          - u24-pyonly
+          - u22-pip
+          - u22-pipx
+          - d12-pip
+          - d12-pipx
+          - fedora-pip
+          - fedora-pipx
+          - slim
+          - slim-upgrade
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.sh in a clean container
+        run: tests/install/run.sh ${{ matrix.scenario }}
