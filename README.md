@@ -56,7 +56,19 @@ curl -fsSL https://cli.hydradb.com/install | bash
 
 This downloads the wheel for the latest [GitHub release](https://github.com/hydra-db/hydradb-cli/releases) and installs it. Runtime dependencies still resolve from PyPI. The installer needs Python 3.10 or higher.
 
-Run the installer as your user. Do not use `sudo`: the installer stops when it runs as root. To install for root on purpose (for example, in a container or a CI job), set `HYDRADB_CLI_ALLOW_ROOT=1`.
+Run the installer as your user. Do not use `sudo`: the installer stops when it runs as root. To install for root on purpose (for example, in a container or a CI job), set the variable for `bash`, not for `curl`:
+
+```bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash
+```
+
+In a Dockerfile, set the variable with `ENV`. Also add the bin directory to `PATH`, because a `RUN` line does not read `~/.bashrc`:
+
+```dockerfile
+ENV HYDRADB_CLI_ALLOW_ROOT=1
+RUN curl -fsSL https://cli.hydradb.com/install | bash
+ENV PATH="/root/.local/bin:$PATH"
+```
 
 The installer uses the first method that works:
 
@@ -73,7 +85,7 @@ sudo apt install python3-venv   # the smaller package
 sudo apt install pipx
 ```
 
-When you run the installer again, it upgrades the existing install with the same method. If `~/.local/bin/hydradb` exists and the installer did not make it, the installer does not change it. Remove that file, or set `HYDRADB_CLI_FORCE=1` to replace it.
+When you run the installer again, it upgrades the existing install with the same method. If `~/.local/bin/hydradb` exists and the installer did not make it, the installer does not change it. Remove that file, or set `HYDRADB_CLI_FORCE=1` to replace it. If that file is an older `hydradb-cli` that `pip install --user` made, the installer shows the command that removes it.
 
 At the end, the installer runs the new `hydradb --version`. If the version is not the one it installed, it stops with an error.
 
@@ -106,10 +118,10 @@ On Debian and Ubuntu, `~/.profile` adds `~/.local/bin` when it exists, so a new 
 
 #### Install a specific version
 
-Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.1.1` or `v0.1.1`):
+Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.2.0` or `v0.2.0`):
 
 ```bash
-curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.1.1 bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.2.0 bash
 ```
 
 Force reinstall:
@@ -158,15 +170,19 @@ Use the command for the method that the installer used. The installer prints the
 # pipx
 pipx uninstall hydradb-cli
 
-# private virtual environment: remove the link only if it points into the venv
+# venv: remove the link only if it points into the venv
 [ "$(readlink ~/.local/bin/hydradb)" = "$HOME/.local/share/hydradb-cli/venv/bin/hydradb" ] && rm ~/.local/bin/hydradb
-rm -rf ~/.local/share/hydradb-cli
 
-# pip --user: use the same Python as the installer (the "Using Python X.Y.Z" line)
+# pip-user: use the same Python as the installer (the "Using Python X.Y.Z" line)
 python3 -m pip uninstall hydradb-cli
+
+# every method: remove the installer's directory (the venv and its marker file)
+rm -rf ~/.local/share/hydradb-cli
 ```
 
-If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/hydradb-cli` in place of `~/.local/share/hydradb-cli`. For pip `--user`, if the installer used Python 3.12 and `python3` is another version, run `python3.12 -m pip uninstall hydradb-cli`.
+If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/hydradb-cli` in place of `~/.local/share/hydradb-cli` in the `readlink` and `rm -rf` lines. If you set `HYDRADB_CLI_BIN_DIR`, use that directory in place of `~/.local/bin` in the `readlink` line. For pip-user, if the installer used Python 3.12 and `python3` is another version, run `python3.12 -m pip uninstall hydradb-cli`.
+
+Optional: pip keeps a download cache in `~/.cache/pip` (`~/Library/Caches/pip` on macOS), and pipx keeps shared files in its shared directory (`pipx environment` shows it as `PIPX_SHARED_LIBS`). Other tools use them too, so the uninstall does not remove them.
 
 The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not remove it. Run `hydradb logout` before you uninstall, or remove `~/.hydradb/` yourself.
 
