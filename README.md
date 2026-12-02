@@ -14,6 +14,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
   - [Global Options](#global-options)
   - [Scope options](#scope-options)
   - [query](#query)
+  - [feedback](#feedback)
   - [ingest](#ingest)
   - [update](#update)
   - [list / inspect / relations / subgraph / verify](#list--inspect--relations--subgraph--verify)
@@ -263,7 +264,7 @@ Ground truth is worth far more than prose: it is machine-checkable, so it can
 be scored automatically rather than read by a person.
 
 ```bash
-hydradb feedback 8f1c0e8a-... --rating positive
+hydradb feedback 8f1c0e8a-... -f "the first result answered it" --rating positive
 hydradb feedback 8f1c0e8a-... -f "returned the 2023 policy, not the current one" --rating negative
 hydradb feedback 8f1c0e8a-... \
   --ground-truth-answer "Net 30, per the 2026 MSA" \
@@ -344,7 +345,7 @@ Browse and read back what you have stored.
 
 | Command | What it does | Key options |
 |---------|--------------|-------------|
-| `list` | Lists ingested sources and memories | `--kind`, `--page`, `--page-size` |
+| `list` | Lists ingested knowledge sources, or memories with `--kind memory` | `--kind`, `--page`, `--page-size` |
 | `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`) |
 | `relations <id>` | Knowledge graph triplets linked to a source | `--kind`, `--limit` |
 | `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources` |
@@ -361,6 +362,10 @@ hydradb subgraph source_abc123 --depth 2 --max-sources 50
 hydradb --output json subgraph source_abc123 | jq '.sources[].source_id'
 hydradb verify source_abc123
 ```
+
+Without `--kind`, the API returns knowledge sources only. To list memories, pass
+`--kind memory`. In `--output json`, knowledge sources are in `sources` and memories are in
+`user_memories`.
 
 ---
 
@@ -391,6 +396,7 @@ Create and manage databases.
 | `database stats [database]` | Row-count statistics | — |
 | `database readiness [database]` | Whether the database is ready for ingestion | — |
 | `database monitor [database]` | Merged stats + readiness | — |
+| `database delete-collection <collection>` | Permanently deletes one collection and its data. The database stays. Asks for confirmation | `--database`, `--yes` / `-y` |
 | `database delete <database>` | Permanently deletes a database. Asks for confirmation | `--yes` / `-y` |
 
 ```bash
@@ -432,7 +438,7 @@ hydradb graph query "MATCH (p:Person {name: \$n})-[:KNOWS*1..3]->(f:Person) RETU
 hydradb graph load people.json --label Person --key ext_id
 
 # JSON out — the rows verbatim, so jq works directly
-hydradb graph query "MATCH (p:Person) RETURN p.name AS name" --output json | jq '.[].name'
+hydradb -o json graph query "MATCH (p:Person) RETURN p.name AS name" | jq '.[].name'
 ```
 
 A collection is created by its first write, so there is no create-collection command.
@@ -522,7 +528,7 @@ The lifecycle is **create → discover → configure → sync**.
 | `connectors discover <id>` | Lists resources the provider offers | `--limit`, `--cursor` |
 | `connectors configure <id>` | Activates resources and sets sync options | `--resource` / `-r`, `--resources-json`, `--lookback-days` |
 | `connectors resources <id>` | Lists configured resources and their fetch health | — |
-| `connectors resource add/remove` | Manages one resource row | `--type`, `--collection`, `--yes` |
+| `connectors resource add/remove` | Manages one resource row | `--type`, `--name`, `--collection`, `--yes` |
 | `connectors sync <id>` | Triggers an on-demand sync | — |
 | `connectors rotate-credentials <id>` | Replaces stored credentials | `--credentials-stdin` |
 | `connectors delete <id>` | Deletes a connector | `--yes` / `-y` |
@@ -656,11 +662,12 @@ read other clients' env prefixes.
 
 ## Running Tests
 
-Tests use `pytest` and live in the `tests/` directory.
+Tests use `pytest` and live in the `tests/` and `conformance/` directories.
 
 ```bash
-pip install -e .          # editable install so tests can import the package
-pytest                    # runs all tests
+make bootstrap   # makes .venv and installs the package with the dev tools
+make lint        # ruff check and format check
+make test        # runs all tests
 ```
 
 ---
