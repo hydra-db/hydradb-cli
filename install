@@ -3,9 +3,9 @@
 # Usage:
 #   curl -fsSL https://cli.hydradb.com/install | bash
 #
-# Optional:
-#   HYDRADB_CLI_VERSION=0.2.0 curl -fsSL ... | bash   # install one version
-#   HYDRADB_CLI_FORCE=1 curl -fsSL ... | bash         # reinstall the same version
+# Optional (the variable must be set for bash, not for curl):
+#   curl -fsSL ... | HYDRADB_CLI_VERSION=0.2.0 bash   # install one version
+#   curl -fsSL ... | HYDRADB_CLI_FORCE=1 bash         # reinstall the same version
 #
 # The wheel is downloaded from the GitHub release; its runtime dependencies
 # (typer, httpx, rich, hydradb-sdk) still resolve from PyPI as usual.
