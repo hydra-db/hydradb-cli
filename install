@@ -40,8 +40,10 @@ DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_HOME="${HYDRADB_CLI_HOME:-${DATA_HOME}/hydradb-cli}"
 BIN_DIR="${HYDRADB_CLI_BIN_DIR:-$HOME/.local/bin}"
 VENV_DIR="${INSTALL_HOME}/venv"
-# Written next to the venv, so a later run knows that this installer made it.
-MARKER="${INSTALL_HOME}/.installed-by-hydradb-cli-installer"
+# Written inside the venv, so a later run knows that this installer made that
+# directory. A marker outside it could outlive the venv and vouch for another
+# directory that the user puts at the same path.
+MARKER="${VENV_DIR}/.installed-by-hydradb-cli-installer"
 
 PIP_FLAGS=(--disable-pip-version-check --no-input)
 LINK_SKIPPED=0
@@ -318,20 +320,27 @@ raise SystemExit(0 if (major, minor) >= (22, 3) else 1)
 PY
 }
 
+# Native Windows Python (Git Bash) makes Scripts/python.exe, not bin/python,
+# so the venv method is Unix only. Windows keeps the pip --user method.
+python_is_windows() {
+  "$PYTHON" -c 'import os, sys; sys.exit(0 if os.name == "nt" else 1)' 2>/dev/null
+}
+
 can_make_venv() {
-  has_ensurepip || system_pip_can_target
+  ! python_is_windows && { has_ensurepip || system_pip_can_target; }
 }
 
 venv_python_works() {
   "${VENV_DIR}/bin/python" -c 'import sys' >/dev/null 2>&1
 }
 
-# A venv that this installer made earlier: the directory, with our marker. It
-# is found also when its Python is broken (for example after a system Python
-# upgrade), so it gets rebuilt. Only the marker counts: every venv has a
-# pyvenv.cfg, and a venv of the user's own must never be changed.
+# A venv that this installer made earlier: a real directory (not a link) with
+# our marker inside it. It is found also when its Python is broken (for
+# example after a system Python upgrade), so it gets rebuilt. Only the marker
+# counts: every venv has a pyvenv.cfg, and a venv of the user's own must never
+# be changed.
 have_our_venv() {
-  [ -d "$VENV_DIR" ] && [ -f "$MARKER" ]
+  [ -d "$VENV_DIR" ] && [ ! -L "$VENV_DIR" ] && [ -f "$MARKER" ]
 }
 
 dir_is_empty() {
@@ -377,26 +386,26 @@ remove_our_broken_link() {
   fi
 }
 
+# pipx before 1.1 (1.0.0 on Ubuntu 22.04) has no `pipx environment`. It reads
+# the same variables, with these defaults.
 pipx_bin_dir() {
-  pipx environment --value PIPX_BIN_DIR 2>/dev/null || printf '%s' "$BIN_DIR"
+  pipx environment --value PIPX_BIN_DIR 2>/dev/null || printf '%s' "${PIPX_BIN_DIR:-$HOME/.local/bin}"
 }
 
 pipx_venvs_dir() {
-  pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true
+  pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || printf '%s' "${PIPX_HOME:-$HOME/.local/pipx}/venvs"
 }
 
-# True when $1 resolves into pipx's own venvs. An old pipx that cannot print
-# PIPX_LOCAL_VENVS gets the weaker check: pipx makes links, not files.
+# True when $1 resolves into pipx's venv of this package. When that cannot be
+# shown, the file is not ours, so it is replaced only with HYDRADB_CLI_FORCE=1.
 is_pipx_link() {
   local venvs
   venvs="$(pipx_venvs_dir)"
-  if [ -n "$venvs" ] && [ -d "$venvs" ]; then
-    case "$(real_path "$1")" in
-      "$(real_path "$venvs")"/*) return 0 ;;
-      *) return 1 ;;
-    esac
-  fi
-  [ -L "$1" ]
+  [ -n "$venvs" ] && [ -d "$venvs" ] || return 1
+  case "$(real_path "$1")" in
+    "$(real_path "$venvs")/${PACKAGE_NAME}"/*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 pipx_other_file_text() {
@@ -434,15 +443,6 @@ install_with_pipx() {
   fi
 }
 
-# After a switch to pipx or pip --user, a marker without a venv is all that is
-# left of an old venv install; remove it, so the uninstall leaves nothing.
-remove_stale_marker() {
-  if [ -f "$MARKER" ] && [ ! -e "$VENV_DIR" ] && [ ! -L "$VENV_DIR" ]; then
-    rm -f "$MARKER"
-    rmdir "$INSTALL_HOME" 2>/dev/null || true
-  fi
-}
-
 # Returns 1 when the link cannot be written. An existing file that is not our
 # link is kept unless FORCE is set; LINK_SKIPPED records that.
 link_command() {
@@ -471,7 +471,7 @@ link_command() {
 # Remove the venv directory that this run made (it did not exist before), and
 # its parent when nothing else is in it. Never called for any other directory.
 remove_new_venv() {
-  rm -rf "$VENV_DIR" "$MARKER"
+  rm -rf "$VENV_DIR"
   rmdir "$INSTALL_HOME" 2>/dev/null || true
 }
 
@@ -483,7 +483,11 @@ install_with_venv() {
 
   # Only a directory with our marker is ours. Anything else at this path,
   # except an empty directory, is left alone: no --clear, no pip, no rm.
-  if [ -e "$VENV_DIR" ] || [ -L "$VENV_DIR" ]; then
+  if [ -L "$VENV_DIR" ]; then
+    fail "${VENV_DIR} is a link, and this installer does not use a venv through a link. It was not changed.
+  Remove that link, then run the installer again."
+  fi
+  if [ -e "$VENV_DIR" ]; then
     if [ ! -f "$MARKER" ] && ! dir_is_empty "$VENV_DIR"; then
       fail "${VENV_DIR} exists and was not made by this installer (${MARKER} is missing). It was not changed.
   Move or remove that directory, then run the installer again."
@@ -497,7 +501,8 @@ install_with_venv() {
       fail "Cannot write ${INSTALL_HOME}. Check that you own it."
     venv_args=()
     # --clear replaces a venv of ours that broke, for example after the
-    # system Python was upgraded and bin/python points to nothing.
+    # system Python was upgraded and bin/python points to nothing. It also
+    # deletes the marker, which is written again below.
     if [ -f "$MARKER" ]; then
       venv_args+=(--clear)
     fi
@@ -514,6 +519,11 @@ install_with_venv() {
   fi
   printf '%s\n' "Made by https://cli.hydradb.com/install. Remove this directory to uninstall." >"$MARKER"
 
+  # A venv made with --without-pip gets its own pip when ensurepip is there
+  # now (python3-venv was installed later), so it no longer needs the system pip.
+  if ! "${VENV_DIR}/bin/python" -m pip --version >/dev/null 2>&1 && has_ensurepip; then
+    "${VENV_DIR}/bin/python" -m ensurepip >/dev/null 2>&1 || true
+  fi
   if "${VENV_DIR}/bin/python" -m pip --version >/dev/null 2>&1; then
     pip_cmd=("${VENV_DIR}/bin/python" -m pip)
   else
@@ -568,7 +578,6 @@ install_with_pip_user() {
   else
     "$PYTHON" -m pip install "${PIP_FLAGS[@]}" --user --upgrade "$WHEEL_URL"
   fi
-  remove_stale_marker
 }
 
 no_method_help() {
@@ -678,7 +687,7 @@ report() {
 }
 
 main() {
-  local bin_dir venvs
+  local bin_dir
 
   refuse_root
 
@@ -723,14 +732,9 @@ main() {
       # check_pipx_target ran before pipx. This catches a file that came
       # later or a pipx that did not link: the command in its bin directory
       # must be the one in its own venv.
-      venvs="$(pipx_venvs_dir)"
-      if [ -n "$venvs" ] && [ -d "$venvs" ]; then
-        case "$(real_path "${bin_dir}/${COMMAND_NAME}")" in
-          "$(real_path "$venvs")"/*) ;;
-          *) fail "pipx installed ${PACKAGE_NAME}, but it did not link it. $(pipx_other_file_text "${bin_dir}/${COMMAND_NAME}")" ;;
-        esac
+      if ! is_pipx_link "${bin_dir}/${COMMAND_NAME}"; then
+        fail "pipx installed ${PACKAGE_NAME}, but it did not link it. $(pipx_other_file_text "${bin_dir}/${COMMAND_NAME}")"
       fi
-      remove_stale_marker
       report "$bin_dir" "${bin_dir}/${COMMAND_NAME}"
       ;;
     venv)
