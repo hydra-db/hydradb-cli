@@ -233,12 +233,13 @@ install_with_venv() {
 
   if [ ! -x "${VENV_DIR}/bin/python" ]; then
     mkdir -p "$INSTALL_HOME"
-    if has_ensurepip; then
-      venv_args=()
-    else
-      venv_args=(--without-pip)
+    # --clear replaces a venv that broke, for example after the system
+    # Python was upgraded and bin/python points to nothing.
+    venv_args=(--clear)
+    if ! has_ensurepip; then
+      venv_args+=(--without-pip)
     fi
-    if ! "$PYTHON" -m venv ${venv_args[@]+"${venv_args[@]}"} "$VENV_DIR"; then
+    if ! "$PYTHON" -m venv "${venv_args[@]}" "$VENV_DIR"; then
       rm -rf "$VENV_DIR"
       no_method_help
     fi
