@@ -22,6 +22,8 @@ OLD_VERSION="${OLD_VERSION:-0.1.1}"
 ALL_SCENARIOS=(
   u24-pip u24-pip-venv u24-pipx u24-pyonly
   u24-venv-pipx u24-venv-other u24-pipx-other
+  u24-venv-userdir u24-venv-homevenv u24-venv-pipuser u24-venv-pipconf
+  u24-venv-oldpip u24-offline
   u22-pip u22-pipx u22-pip-other
   d12-pip d12-pipx
   fedora-pip fedora-pipx
@@ -45,7 +47,8 @@ scenario_image() {
 scenario_packages() {
   case "$1" in
     u24-venv-pipx) echo "python3 python3-venv pipx" ;;
-    u24-venv-other) echo "python3 python3-venv" ;;
+    u24-venv-other | u24-venv-userdir | u24-venv-homevenv) echo "python3 python3-venv" ;;
+    u24-venv-pipuser | u24-venv-pipconf | u24-venv-oldpip | u24-offline) echo "python3 python3-venv" ;;
     u22-pip-other) echo "python3 python3-pip" ;;
     *-pip) echo "python3 python3-pip" ;;
     *-pip-venv) echo "python3 python3-pip python3-venv" ;;
@@ -96,8 +99,8 @@ check() {
   # check <label> <expected version, or "fail:<text in the output>"> <command...>
   local label="$1" want="$2"; shift 2
   local out rc
-  LAST_OUT=""
   out="$("$@" 2>&1)"; rc=$?
+  LAST_OUT="$out"
   case "$want" in
     fail:*)
       if [ "$rc" -ne 0 ] && case "$out" in *"${want#fail:}"*) true ;; *) false ;; esac; then
@@ -114,7 +117,6 @@ check() {
     echo "FAIL $label: installer exit $rc"; echo "$out" | sed 's/^/    /' | tail -15
     fails=$((fails + 1)); return
   fi
-  LAST_OUT="$out"
   local got
   got="$(hydradb --version 2>&1)" || { echo "FAIL $label: hydradb --version failed: $got"; fails=$((fails + 1)); return; }
   case "$got" in
@@ -140,9 +142,27 @@ case "$SCENARIO" in
     exit "$fails"
     ;;
   slim-root-refuse)
-    check "root without HYDRADB_CLI_ALLOW_ROOT stops" "fail:Do not run this with sudo" bash /installer
+    # As in a container: root, no sudo. The message must show where the flag
+    # goes, and must not talk about sudo.
+    check "root without HYDRADB_CLI_ALLOW_ROOT stops" "fail:| HYDRADB_CLI_ALLOW_ROOT=1 bash" bash /installer
+    expect "the container refusal does not say sudo" sh -c "! printf '%s' \"\$1\" | grep -qi sudo" _ "$LAST_OUT"
+    expect "the container refusal names ENV for a Dockerfile" sh -c "printf '%s' \"\$1\" | grep -q 'ENV HYDRADB_CLI_ALLOW_ROOT=1'" _ "$LAST_OUT"
+    # Through sudo, it says to run as the user, without sudo.
+    check "root through sudo stops" "fail:without sudo" env SUDO_USER=u bash /installer
+    # Without the id command, the root check must still work.
+    mv /usr/bin/id /usr/bin/id.hidden
+    check "root without the id command stops" "fail:HYDRADB_CLI_ALLOW_ROOT=1" bash /installer
+    mv /usr/bin/id.hidden /usr/bin/id
     expect "a refused root run writes nothing" test ! -e "$HOME/.local"
     exit "$fails"
+    ;;
+  slim-root)
+    # Run first with a PATH that has no ~/.local/bin, as a Dockerfile RUN
+    # line has: the hint must name ENV PATH, not only ~/.bashrc.
+    out="$(env HYDRADB_CLI_ALLOW_ROOT=1 PATH=/usr/local/bin:/usr/bin:/bin bash /installer 2>&1)"; rc=$?
+    echo "$out" | sed 's/^/    /' | tail -8
+    expect "root install exit 0" test "$rc" -eq 0
+    expect "root PATH hint names ENV PATH for a Dockerfile" sh -c "printf '%s' \"\$1\" | grep -qF 'ENV PATH=\"/root/.local/bin:\$PATH\"'" _ "$out"
     ;;
   slim-upgrade)
     # An old pip --user install, made the way the installer before the venv
@@ -161,7 +181,15 @@ case "$SCENARIO" in
     export PATH="/opt/pipx:$PATH"
     check "re-run with a broken venv and pipx present" "$LATEST" bash /installer
     expect "the venv was rebuilt" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with venv'" _ "$LAST_OUT"
+    # Without this, the next check would pass also when pipx cannot run.
+    expect "pipx is on PATH and runs" pipx --version
     expect "pipx did not install a second copy" sh -c "! pipx list 2>/dev/null | grep -q hydradb-cli"
+    # The user deletes the venv. The installer now uses pipx, and must not
+    # leave the old marker file behind.
+    rm -rf "$VENV"
+    check "re-run with the venv deleted uses pipx" "$LATEST" bash /installer
+    expect "the switch was to pipx" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with pipx'" _ "$LAST_OUT"
+    expect "no stale marker is left" test ! -e "$HOME/.local/share/hydradb-cli"
     exit "$fails"
     ;;
   u24-venv-other)
@@ -180,8 +208,78 @@ case "$SCENARIO" in
     # pipx does not replace a file it did not make. The installer must not
     # call that a success.
     mkdir -p "$HOME/.local/bin"; printf '%s\n' "$UNRELATED" >"$HOME/.local/bin/hydradb"; chmod +x "$HOME/.local/bin/hydradb"
-    check "pipx with an unrelated hydradb stops" "fail:is another file" bash /installer
+    check "pipx with an unrelated hydradb stops" "fail:HYDRADB_CLI_FORCE=1" bash /installer
     expect "unrelated hydradb not changed" grep -q some-other-tool "$HOME/.local/bin/hydradb"
+    expect "pipx was not run" sh -c "! pipx list 2>/dev/null | grep -q hydradb-cli"
+    # A second plain run must not replace the file either.
+    check "a second run with the unrelated hydradb stops again" "fail:HYDRADB_CLI_FORCE=1" bash /installer
+    expect "unrelated hydradb still not changed" grep -q some-other-tool "$HOME/.local/bin/hydradb"
+    check "HYDRADB_CLI_FORCE=1 replaces it" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
+    exit "$fails"
+    ;;
+  u24-venv-userdir)
+    # A directory of the user's own at the default venv path. The installer
+    # must stop and delete nothing.
+    mkdir -p "$VENV"; echo keep >"$VENV/notes.txt"
+    check "a user directory at the venv path stops the install" "fail:was not made by this installer" bash /installer
+    expect "the user's file is still there" grep -q keep "$VENV/notes.txt"
+    expect "no marker was written" test ! -e "$HOME/.local/share/hydradb-cli/.installed-by-hydradb-cli-installer"
+    # A failed pip in a venv that this run made removes that venv.
+    rm -rf "$HOME/.local/share/hydradb-cli"
+    check "pip fails (no package index)" "fail:pip could not install" env PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 bash /installer
+    expect "the venv that the failed run made is removed" test ! -e "$HOME/.local/share/hydradb-cli"
+    exit "$fails"
+    ;;
+  u24-venv-homevenv)
+    # HYDRADB_CLI_HOME=$HOME puts the venv path at ~/venv, a common name for
+    # a venv of the user's own. It must not be changed, used or deleted.
+    python3 -m venv "$HOME/venv"; echo keep >"$HOME/venv/MYFILE"
+    check "a user venv that works stops the install" "fail:was not made by this installer" env HYDRADB_CLI_HOME="$HOME" bash /installer
+    expect "nothing was installed into the user's venv" test ! -e "$HOME/venv/bin/hydradb"
+    # The same venv with a broken Python, and pip that cannot reach an index.
+    ln -sfn /nonexistent "$HOME/venv/bin/python"
+    check "a user venv with a broken Python stops the install" "fail:was not made by this installer" env HYDRADB_CLI_HOME="$HOME" PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 bash /installer
+    expect "the user's venv is still there" grep -q keep "$HOME/venv/MYFILE"
+    expect "no marker in HOME" test ! -e "$HOME/.installed-by-hydradb-cli-installer"
+    exit "$fails"
+    ;;
+  u24-venv-pipuser)
+    # PIP_USER=1 in the environment must not break the venv method.
+    export PIP_USER=1
+    check "install with PIP_USER=1 exported" "$LATEST" bash /installer
+    check "re-run with PIP_USER=1 and HYDRADB_CLI_FORCE=1" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
+    exit "$fails"
+    ;;
+  u24-venv-pipconf)
+    # `user = true` in pip.conf must not break the venv method.
+    mkdir -p "$HOME/.config/pip"; printf '[install]\nuser = true\n' >"$HOME/.config/pip/pip.conf"
+    check "install with pip.conf user = true" "$LATEST" bash /installer
+    check "re-run with pip.conf user = true and HYDRADB_CLI_FORCE=1" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
+    exit "$fails"
+    ;;
+  u24-venv-oldpip)
+    # An old pip --user copy of hydradb-cli for a Python that is gone (the
+    # user upgraded Ubuntu). It is ours, not "another program": the
+    # installer keeps it and prints the exact uninstall command.
+    mkdir -p "$HOME/.local/bin"
+    printf '%s\n' '#!/usr/bin/python3.10' '# -*- coding: utf-8 -*-' 'import re' 'import sys' 'from hydradb_cli.main import app' "if __name__ == '__main__':" '    sys.exit(app())' >"$HOME/.local/bin/hydradb"
+    chmod +x "$HOME/.local/bin/hydradb"
+    out="$(bash /installer 2>&1)"; rc=$?
+    echo "$out" | sed 's/^/    /' | tail -10
+    expect "installer exit 0 with an old pip --user copy" test "$rc" -eq 0
+    expect "it is named as an older hydradb-cli" sh -c "printf '%s' \"\$1\" | grep -q 'is an older hydradb-cli that pip install --user made'" _ "$out"
+    expect "it shows the exact uninstall command" sh -c "printf '%s' \"\$1\" | grep -qF '/usr/bin/python3.10 -m pip uninstall hydradb-cli'" _ "$out"
+    expect "it is not called another program" sh -c "! printf '%s' \"\$1\" | grep -q 'another program'" _ "$out"
+    expect "the old copy was not changed" grep -q 'python3.10' "$HOME/.local/bin/hydradb"
+    exit "$fails"
+    ;;
+  u24-offline)
+    # No network (docker --network none). A network error must be reported as
+    # one, not as a missing version, and nothing may be written.
+    check "pinned install with no network" "fail:Could not reach GitHub" env HYDRADB_CLI_VERSION="$LATEST" bash /installer
+    expect "it does not say the version is missing" sh -c "! printf '%s' \"\$1\" | grep -q 'No wheel found'" _ "$LAST_OUT"
+    check "latest install with no network" "fail:Could not find the latest release" bash /installer
+    expect "an offline run writes nothing" test ! -e "$HOME/.local/share/hydradb-cli"
     exit "$fails"
     ;;
   u22-pip-other)
@@ -197,6 +295,10 @@ esac
 
 if [ "$(id -u)" = "0" ]; then
   export HYDRADB_CLI_ALLOW_ROOT=1
+fi
+if [ "$SCENARIO" = bash32 ]; then
+  # bash:3.2 plus apk could one day pull a newer bash; check the shell under test.
+  expect "bash is 3.2" bash -c 'case "$BASH_VERSION" in 3.2*) exit 0 ;; esac; echo "bash is $BASH_VERSION"; exit 1'
 fi
 check "fresh install of the latest release" "$LATEST" bash /installer
 check "re-run (idempotent)" "$LATEST" bash /installer
@@ -217,9 +319,12 @@ latest_version() {
 }
 
 run_scenario() {
-  local name="$1"
+  local name="$1" network=()
   build_image "$name"
-  docker run --rm \
+  case "$name" in
+    u24-offline) network=(--network none) ;;
+  esac
+  docker run --rm ${network[@]+"${network[@]}"} \
     -v "${INSTALLER}:/installer:ro" \
     -e SCENARIO="$name" -e LATEST="$LATEST" -e OLD="$OLD_VERSION" \
     "hydradb-cli-install-test:${name}" bash -c "$STEPS"

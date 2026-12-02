@@ -55,6 +55,12 @@ jobs:
           - u24-venv-pipx
           - u24-venv-other
           - u24-pipx-other
+          - u24-venv-userdir
+          - u24-venv-homevenv
+          - u24-venv-pipuser
+          - u24-venv-pipconf
+          - u24-venv-oldpip
+          - u24-offline
           - u22-pip
           - u22-pipx
           - u22-pip-other
