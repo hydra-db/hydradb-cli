@@ -61,9 +61,12 @@ jobs:
           - u24-venv-pipconf
           - u24-venv-oldpip
           - u24-offline
+          - u24-venv-replaced
+          - u24-venv-nopip
           - u22-pip
           - u22-pipx
           - u22-pip-other
+          - u22-pipx-link
           - d12-pip
           - d12-pipx
           - fedora-pip

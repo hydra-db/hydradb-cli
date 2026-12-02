@@ -23,8 +23,8 @@ ALL_SCENARIOS=(
   u24-pip u24-pip-venv u24-pipx u24-pyonly
   u24-venv-pipx u24-venv-other u24-pipx-other
   u24-venv-userdir u24-venv-homevenv u24-venv-pipuser u24-venv-pipconf
-  u24-venv-oldpip u24-offline
-  u22-pip u22-pipx u22-pip-other
+  u24-venv-oldpip u24-offline u24-venv-replaced u24-venv-nopip
+  u22-pip u22-pipx u22-pip-other u22-pipx-link
   d12-pip d12-pipx
   fedora-pip fedora-pipx
   slim slim-upgrade slim-root slim-root-refuse
@@ -49,10 +49,11 @@ scenario_packages() {
     u24-venv-pipx) echo "python3 python3-venv pipx" ;;
     u24-venv-other | u24-venv-userdir | u24-venv-homevenv) echo "python3 python3-venv" ;;
     u24-venv-pipuser | u24-venv-pipconf | u24-venv-oldpip | u24-offline) echo "python3 python3-venv" ;;
+    u24-venv-replaced | u24-venv-nopip) echo "python3 python3-venv" ;;
     u22-pip-other) echo "python3 python3-pip" ;;
     *-pip) echo "python3 python3-pip" ;;
     *-pip-venv) echo "python3 python3-pip python3-venv" ;;
-    *-pipx | *-pipx-other) echo "python3 pipx" ;;
+    *-pipx | *-pipx-other | *-pipx-link) echo "python3 pipx" ;;
     *-pyonly) echo "python3" ;;
     slim | slim-*) echo "" ;;
     bash32) echo "python3 curl" ;;
@@ -184,12 +185,12 @@ case "$SCENARIO" in
     # Without this, the next check would pass also when pipx cannot run.
     expect "pipx is on PATH and runs" pipx --version
     expect "pipx did not install a second copy" sh -c "! pipx list 2>/dev/null | grep -q hydradb-cli"
-    # The user deletes the venv. The installer now uses pipx, and must not
-    # leave the old marker file behind.
+    # The user deletes the venv (and with it the marker inside it). The
+    # installer now uses pipx and does not make the venv again.
     rm -rf "$VENV"
     check "re-run with the venv deleted uses pipx" "$LATEST" bash /installer
     expect "the switch was to pipx" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with pipx'" _ "$LAST_OUT"
-    expect "no stale marker is left" test ! -e "$HOME/.local/share/hydradb-cli"
+    expect "no venv or marker is made again" test ! -e "$VENV"
     exit "$fails"
     ;;
   u24-venv-other)
@@ -223,7 +224,7 @@ case "$SCENARIO" in
     mkdir -p "$VENV"; echo keep >"$VENV/notes.txt"
     check "a user directory at the venv path stops the install" "fail:was not made by this installer" bash /installer
     expect "the user's file is still there" grep -q keep "$VENV/notes.txt"
-    expect "no marker was written" test ! -e "$HOME/.local/share/hydradb-cli/.installed-by-hydradb-cli-installer"
+    expect "no marker was written" test ! -e "$VENV/.installed-by-hydradb-cli-installer"
     # A failed pip in a venv that this run made removes that venv.
     rm -rf "$HOME/.local/share/hydradb-cli"
     check "pip fails (no package index)" "fail:pip could not install" env PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 bash /installer
@@ -240,7 +241,7 @@ case "$SCENARIO" in
     ln -sfn /nonexistent "$HOME/venv/bin/python"
     check "a user venv with a broken Python stops the install" "fail:was not made by this installer" env HYDRADB_CLI_HOME="$HOME" PIP_INDEX_URL=http://127.0.0.1:9/simple PIP_RETRIES=0 bash /installer
     expect "the user's venv is still there" grep -q keep "$HOME/venv/MYFILE"
-    expect "no marker in HOME" test ! -e "$HOME/.installed-by-hydradb-cli-installer"
+    expect "no marker in the user's venv" test ! -e "$HOME/venv/.installed-by-hydradb-cli-installer"
     exit "$fails"
     ;;
   u24-venv-pipuser)
@@ -282,6 +283,67 @@ case "$SCENARIO" in
     expect "an offline run writes nothing" test ! -e "$HOME/.local/share/hydradb-cli"
     exit "$fails"
     ;;
+  u24-venv-replaced)
+    # The user deletes the installer's venv and puts a directory of their own
+    # at that path, with a broken Python. No marker of ours may vouch for it,
+    # so a re-run must not clear it.
+    check "first install through the venv" "$LATEST" bash /installer
+    rm -rf "$VENV"; mkdir -p "$VENV/bin"; echo keep >"$VENV/SENTINEL"; ln -s /nonexistent "$VENV/bin/python"
+    check "a replaced venv directory stops the install" "fail:was not made by this installer" bash /installer
+    expect "the user's file is still there" grep -q keep "$VENV/SENTINEL"
+    # A link at the venv path is not used, even to a directory with a marker.
+    rm -rf "$VENV"; mkdir -p "$HOME/elsewhere"; touch "$HOME/elsewhere/.installed-by-hydradb-cli-installer"; ln -s "$HOME/elsewhere" "$VENV"
+    check "a link at the venv path stops the install" "fail:is a link" bash /installer
+    expect "the link target is not changed" test ! -e "$HOME/elsewhere/bin"
+    rm -f "$VENV"
+    # The documented uninstall removes only the venv and the link, and keeps
+    # other files in the installer's directory.
+    check "install again" "$LATEST" bash /installer
+    echo keep >"$HOME/.local/share/hydradb-cli/OTHER"
+    d="${XDG_DATA_HOME:-$HOME/.local/share}/hydradb-cli"
+    [ "$(readlink ~/.local/bin/hydradb)" = "$d/venv/bin/hydradb" ] && rm ~/.local/bin/hydradb
+    [ -f "$d/venv/.installed-by-hydradb-cli-installer" ] && rm -rf -- "$d/venv"
+    rmdir -- "$d" 2>/dev/null
+    expect "uninstall removed the link" test ! -e "$HOME/.local/bin/hydradb"
+    expect "uninstall removed the venv" test ! -e "$VENV"
+    expect "uninstall kept the other file" grep -q keep "$HOME/.local/share/hydradb-cli/OTHER"
+    exit "$fails"
+    ;;
+  u24-venv-nopip)
+    # A venv that was made with --without-pip and filled by a system pip that
+    # is gone now. ensurepip is there (python3-venv), so the re-run must give
+    # the venv its own pip and upgrade, not stop on the missing system pip.
+    python3 -m venv "$HOME/tool"
+    python3 -m venv --without-pip "$VENV"
+    "$HOME/tool/bin/python" -m pip --disable-pip-version-check -q --python "$VENV/bin/python" install "${WHEEL_BASE}/v${OLD}/hydradb_cli-${OLD}-py3-none-any.whl" >/dev/null 2>&1
+    touch "$VENV/.installed-by-hydradb-cli-installer"
+    mkdir -p "$HOME/.local/bin"; ln -s "$VENV/bin/hydradb" "$HOME/.local/bin/hydradb"
+    rm -rf "$HOME/tool"
+    expect "the venv has $OLD and no pip" sh -c "hydradb --version | grep -q '$OLD' && ! '$VENV/bin/python' -m pip --version >/dev/null 2>&1"
+    expect "there is no system pip" sh -c "! python3 -m pip --version >/dev/null 2>&1"
+    check "upgrade a venv that has no pip" "$LATEST" bash /installer
+    exit "$fails"
+    ;;
+  u22-pipx-link)
+    # pipx 1.0.0 has no `pipx environment`. A custom PIPX_BIN_DIR must still
+    # be found, for the collision check and for the final check.
+    expect "pipx environment is not there (pipx 1.0.0)" sh -c "! pipx environment --value PIPX_BIN_DIR >/dev/null 2>&1"
+    out="$(env PIPX_BIN_DIR="$HOME/bin" bash /installer 2>&1)"; rc=$?
+    echo "$out" | sed 's/^/    /' | tail -6
+    expect "install with PIPX_BIN_DIR=~/bin exit 0" test "$rc" -eq 0
+    expect "the command is in ~/bin" sh -c "'$HOME/bin/hydradb' --version | grep -q '$LATEST'"
+    pipx uninstall hydradb-cli >/dev/null 2>&1
+    # A link to another program, after an install with pipx. pipx is there
+    # and has the package, but the link is not into its venv: a re-run must
+    # not pass --force to pipx and replace the link.
+    check "install with pipx" "$LATEST" bash /installer
+    mkdir -p "$HOME/other"; printf '%s\n' "$UNRELATED" >"$HOME/other/tool"; chmod +x "$HOME/other/tool"
+    ln -sfn "$HOME/other/tool" "$HOME/.local/bin/hydradb"
+    check "a re-run with an unrelated link stops" "fail:HYDRADB_CLI_FORCE=1" bash /installer
+    expect "the unrelated link is not changed" test "$(readlink "$HOME/.local/bin/hydradb")" = "$HOME/other/tool"
+    check "HYDRADB_CLI_FORCE=1 replaces it" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
+    exit "$fails"
+    ;;
   u22-pip-other)
     # pip --user writes its script over any file. Without FORCE the
     # installer must stop first; with FORCE it replaces the file.
@@ -320,7 +382,8 @@ latest_version() {
 
 run_scenario() {
   local name="$1" network=()
-  build_image "$name"
+  # run_scenario is called under `if !`, so set -e does not stop it here.
+  build_image "$name" || return $?
   case "$name" in
     u24-offline) network=(--network none) ;;
   esac
