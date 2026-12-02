@@ -21,7 +21,8 @@
 # A re-run keeps the method that the existing install used.
 #
 # Run it as your user, not with sudo. To install for root on purpose (for
-# example in a container), set HYDRADB_CLI_ALLOW_ROOT=1.
+# example in a container or a CI job), set the variable for bash:
+#   curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash
 
 # Everything runs from main, called on the last line, so a partial download
 # through `curl | bash` cannot run a partial script.
@@ -44,6 +45,8 @@ MARKER="${INSTALL_HOME}/.installed-by-hydradb-cli-installer"
 
 PIP_FLAGS=(--disable-pip-version-check --no-input)
 LINK_SKIPPED=0
+# The Python of an old pip --user copy of this CLI that is in the way, if any.
+LINK_OLD_PIP=""
 PIP_LOG=""
 trap 'rm -f "$PIP_LOG"' EXIT
 
@@ -99,10 +102,22 @@ python_too_old_help() {
              release, use a newer release or https://www.python.org/downloads/"
 }
 
+# EUID is set by bash itself, so the check works also where `id` is missing.
 refuse_root() {
-  if [ "$(id -u)" = "0" ] && [ "$ALLOW_ROOT" != "1" ]; then
-    fail "Do not run this with sudo; run it as your user. To install for root on purpose, set HYDRADB_CLI_ALLOW_ROOT=1."
+  if [ "$EUID" != "0" ] || [ "$ALLOW_ROOT" = "1" ]; then
+    return 0
   fi
+  if [ -n "${SUDO_USER:-}" ]; then
+    fail "This is running as root through sudo. Run the installer as your user, without sudo:
+    curl -fsSL https://cli.hydradb.com/install | bash
+  To install for root on purpose, run this as root:
+    curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash"
+  fi
+  fail "This is running as root. To install for your normal user, run the installer as that user.
+  To install for root on purpose (for example, in a container or a CI job), run:
+    curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash
+  In a Dockerfile, set this before the RUN line:
+    ENV HYDRADB_CLI_ALLOW_ROOT=1"
 }
 
 # Real path of a file or link, also when the link points to nothing.
@@ -132,19 +147,28 @@ PY
 # redirect, which lands on /releases/tag/<tag>. This uses no API quota. The tag
 # is returned verbatim: releases are conventionally tagged `vX.Y.Z`, but an
 # unprefixed tag is a valid release too.
+# Network errors, HTTP 429 and HTTP 5xx are tried 3 times, 1 and 2 seconds
+# apart. Other HTTP errors are not tried again.
 resolve_latest_tag() {
   "$PYTHON" - "$REPO" <<'PY'
 import sys
+import time
+import urllib.error
 import urllib.request
 
 repo = sys.argv[1]
 url = f"https://github.com/{repo}/releases/latest"
-try:
-    with urllib.request.urlopen(url, timeout=30) as response:
-        final = response.url
-except Exception as exc:  # noqa: BLE001 - any failure means "could not resolve"
-    print(f"  reason: {exc}", file=sys.stderr)
-    raise SystemExit(1) from None
+for attempt in range(3):
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            final = response.url
+        break
+    except Exception as exc:  # noqa: BLE001 - any failure means "could not resolve"
+        http = isinstance(exc, urllib.error.HTTPError)
+        if (http and exc.code != 429 and exc.code < 500) or attempt == 2:
+            print(f"  reason: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        time.sleep(attempt + 1)
 
 tag = final.rstrip("/").rsplit("/", 1)[-1]
 if not tag or tag == "latest":
@@ -155,16 +179,35 @@ print(tag)
 PY
 }
 
-# Quiet: a miss on the first candidate is expected, so the diagnostic is the
-# list of URLs tried, reported once by the caller.
+# Exit 0: the asset exists. Exit 1: GitHub answered 404; a miss on the first
+# candidate is expected, so the caller reports the URLs tried. Exit 2: GitHub
+# could not be reached (tried as resolve_latest_tag does); the reason is
+# printed on stdout.
 asset_exists() {
-  "$PYTHON" - "$1" <<'PY' >/dev/null 2>&1
+  "$PYTHON" - "$1" <<'PY' 2>/dev/null
 import sys
+import time
+import urllib.error
 import urllib.request
 
 request = urllib.request.Request(sys.argv[1], method="HEAD")
-with urllib.request.urlopen(request, timeout=30):
-    pass
+reason = "unknown error"
+for attempt in range(3):
+    try:
+        with urllib.request.urlopen(request, timeout=30):
+            raise SystemExit(0)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise SystemExit(1) from None
+        reason = f"HTTP {exc.code} {exc.reason}"
+        if exc.code != 429 and exc.code < 500:
+            break
+    except OSError as exc:
+        reason = str(getattr(exc, "reason", exc))
+    if attempt < 2:
+        time.sleep(attempt + 1)
+print(reason)
+raise SystemExit(2)
 PY
 }
 
@@ -179,7 +222,7 @@ check_pinned_version() {
 }
 
 resolve_wheel_url() {
-  local candidate_tags tag candidate tried=""
+  local candidate_tags tag candidate reason rc tried=""
 
   if [ -n "$VERSION" ]; then
     check_pinned_version
@@ -189,7 +232,8 @@ resolve_wheel_url() {
     info "Resolving latest release of ${REPO}"
     tag="$(resolve_latest_tag || true)"
     if [ -z "$tag" ]; then
-      fail "Could not resolve the latest release. Pin one with HYDRADB_CLI_VERSION=<x.y.z> and try again."
+      fail "Could not find the latest release at https://github.com/${REPO}/releases/latest (tried 3 times; the reason is above).
+  Check your network or proxy, then run the installer again. Or pin a version with HYDRADB_CLI_VERSION=<x.y.z>."
     fi
     VERSION="${tag#v}"
     candidate_tags="$tag"
@@ -205,10 +249,19 @@ resolve_wheel_url() {
     candidate="https://github.com/${REPO}/releases/download/${tag}/${wheel_name}"
     tried="${tried}
   ${candidate}"
-    if asset_exists "$candidate"; then
-      WHEEL_URL="$candidate"
-      return 0
-    fi
+    rc=0
+    reason="$(asset_exists "$candidate")" || rc=$?
+    case "$rc" in
+      0)
+        WHEEL_URL="$candidate"
+        return 0
+        ;;
+      1) ;;
+      *)
+        fail "Could not reach GitHub to check ${candidate} (tried 3 times): ${reason:-unknown error}
+  This is a network problem, not a missing version. Check your network or proxy, then run the installer again."
+        ;;
+    esac
   done
 
   fail "No wheel found for version ${VERSION}. Tried:${tried}
@@ -273,11 +326,41 @@ venv_python_works() {
   "${VENV_DIR}/bin/python" -c 'import sys' >/dev/null 2>&1
 }
 
-# A venv that this installer made earlier: the directory, with our marker or
-# the pyvenv.cfg file of every venv. It is found also when its Python is
-# broken (for example after a system Python upgrade), so it gets rebuilt.
+# A venv that this installer made earlier: the directory, with our marker. It
+# is found also when its Python is broken (for example after a system Python
+# upgrade), so it gets rebuilt. Only the marker counts: every venv has a
+# pyvenv.cfg, and a venv of the user's own must never be changed.
 have_our_venv() {
-  [ -d "$VENV_DIR" ] && { [ -f "$MARKER" ] || [ -f "${VENV_DIR}/pyvenv.cfg" ]; }
+  [ -d "$VENV_DIR" ] && [ -f "$MARKER" ]
+}
+
+dir_is_empty() {
+  [ -d "$1" ] && [ -z "$(ls -A "$1" 2>/dev/null)" ]
+}
+
+# The Python of an old `pip install --user` script of this CLI at $1 (made by
+# the installer before the venv method), or return 1 when $1 is not one.
+old_pip_script_python() {
+  local first
+  if [ -L "$1" ] || [ ! -f "$1" ] || ! grep -q "${PACKAGE_NAME//-/_}" "$1" 2>/dev/null; then
+    return 1
+  fi
+  first="$(head -n 1 "$1" 2>/dev/null || true)"
+  case "$first" in
+    '#!'*python*)
+      first="${first#\#!}"
+      printf '%s' "${first#"${first%%[! ]*}"}"
+      ;;
+    *) printf 'python3' ;;
+  esac
+}
+
+old_pip_text() {
+  printf '%s' "${1} is an older ${PACKAGE_NAME} that pip install --user made. It was not changed.
+  Remove it with:
+    ${2} -m pip uninstall ${PACKAGE_NAME}
+  If that Python is gone, run: rm ${1}
+  Then run the installer again. Or run it again with HYDRADB_CLI_FORCE=1 to replace the file."
 }
 
 # True when $1 is a link that resolves to the command in our venv.
@@ -298,16 +381,65 @@ pipx_bin_dir() {
   pipx environment --value PIPX_BIN_DIR 2>/dev/null || printf '%s' "$BIN_DIR"
 }
 
-install_with_pipx() {
-  info "Installing with pipx"
-  remove_our_broken_link "$(pipx_bin_dir)"
+pipx_venvs_dir() {
+  pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true
+}
 
+# True when $1 resolves into pipx's own venvs. An old pipx that cannot print
+# PIPX_LOCAL_VENVS gets the weaker check: pipx makes links, not files.
+is_pipx_link() {
+  local venvs
+  venvs="$(pipx_venvs_dir)"
+  if [ -n "$venvs" ] && [ -d "$venvs" ]; then
+    case "$(real_path "$1")" in
+      "$(real_path "$venvs")"/*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  [ -L "$1" ]
+}
+
+pipx_other_file_text() {
+  printf '%s' "${1} already exists and was not made by pipx. It was not changed.
+  Remove that file and run the installer again, or run it again with HYDRADB_CLI_FORCE=1 to replace it."
+}
+
+# `pipx install --force` replaces any file in its bin directory. Stop before
+# pipx runs when that file is not pipx's, so nothing is installed half-way
+# and a re-run cannot delete it.
+check_pipx_target() {
+  local link="$1/${COMMAND_NAME}" python
+  if [ "$FORCE" = "1" ] || { [ ! -e "$link" ] && [ ! -L "$link" ]; } || is_pipx_link "$link"; then
+    return 0
+  fi
+  if python="$(old_pip_script_python "$link")"; then
+    fail "$(old_pip_text "$link" "$python")"
+  fi
+  fail "$(pipx_other_file_text "$link")"
+}
+
+install_with_pipx() {
+  local bin_dir
+  bin_dir="$(pipx_bin_dir)"
+  remove_our_broken_link "$bin_dir"
+  check_pipx_target "$bin_dir"
+
+  info "Installing with pipx"
   # The spec is a URL, so pipx cannot resolve an upgrade from it; a forced
   # install is the only path that reliably replaces an existing version.
   if [ "$FORCE" = "1" ] || pipx_has_package; then
     pipx install --force "$WHEEL_URL"
   else
     pipx install "$WHEEL_URL"
+  fi
+}
+
+# After a switch to pipx or pip --user, a marker without a venv is all that is
+# left of an old venv install; remove it, so the uninstall leaves nothing.
+remove_stale_marker() {
+  if [ -f "$MARKER" ] && [ ! -e "$VENV_DIR" ] && [ ! -L "$VENV_DIR" ]; then
+    rm -f "$MARKER"
+    rmdir "$INSTALL_HOME" 2>/dev/null || true
   fi
 }
 
@@ -322,7 +454,12 @@ link_command() {
       return 0
     fi
     if [ "$FORCE" != "1" ]; then
-      warn "${link} already exists and was not made by this installer. It was not changed."
+      if LINK_OLD_PIP="$(old_pip_script_python "$link")"; then
+        warn "$(old_pip_text "$link" "$LINK_OLD_PIP")"
+      else
+        LINK_OLD_PIP=""
+        warn "${link} already exists and was not made by this installer. It was not changed."
+      fi
       LINK_SKIPPED=1
       return 0
     fi
@@ -331,7 +468,8 @@ link_command() {
   mkdir -p "$BIN_DIR" 2>/dev/null && ln -sfn "$target" "$link" 2>/dev/null
 }
 
-# Remove a venv that this run made, and its directory when nothing else is in it.
+# Remove the venv directory that this run made (it did not exist before), and
+# its parent when nothing else is in it. Never called for any other directory.
 remove_new_venv() {
   rm -rf "$VENV_DIR" "$MARKER"
   rmdir "$INSTALL_HOME" 2>/dev/null || true
@@ -343,20 +481,36 @@ install_with_venv() {
 
   info "Installing into ${VENV_DIR}"
 
+  # Only a directory with our marker is ours. Anything else at this path,
+  # except an empty directory, is left alone: no --clear, no pip, no rm.
+  if [ -e "$VENV_DIR" ] || [ -L "$VENV_DIR" ]; then
+    if [ ! -f "$MARKER" ] && ! dir_is_empty "$VENV_DIR"; then
+      fail "${VENV_DIR} exists and was not made by this installer (${MARKER} is missing). It was not changed.
+  Move or remove that directory, then run the installer again."
+    fi
+  else
+    created=1
+  fi
+
   if ! venv_python_works; then
     mkdir -p "$INSTALL_HOME" 2>/dev/null ||
       fail "Cannot write ${INSTALL_HOME}. Check that you own it."
-    # --clear replaces a venv that broke, for example after the system
-    # Python was upgraded and bin/python points to nothing.
-    venv_args=(--clear)
+    venv_args=()
+    # --clear replaces a venv of ours that broke, for example after the
+    # system Python was upgraded and bin/python points to nothing.
+    if [ -f "$MARKER" ]; then
+      venv_args+=(--clear)
+    fi
     if ! has_ensurepip; then
       venv_args+=(--without-pip)
     fi
-    if ! "$PYTHON" -m venv "${venv_args[@]}" "$VENV_DIR"; then
-      remove_new_venv
+    # The ${a[@]+...} form keeps bash 3.2 quiet about an empty array under set -u.
+    if ! "$PYTHON" -m venv ${venv_args[@]+"${venv_args[@]}"} "$VENV_DIR"; then
+      if [ "$created" = "1" ]; then
+        remove_new_venv
+      fi
       no_method_help
     fi
-    created=1
   fi
   printf '%s\n' "Made by https://cli.hydradb.com/install. Remove this directory to uninstall." >"$MARKER"
 
@@ -371,13 +525,17 @@ install_with_venv() {
     mode=(--force-reinstall)
   fi
 
-  # pip's output is long; it is shown only when pip fails.
+  # pip's output is long; it is shown only when pip fails. PIP_USER=0 wins
+  # over `user = true` in pip.conf and over an exported PIP_USER=1, which
+  # make pip refuse to install into a venv. --isolated is not used, because
+  # it also drops the user's index, proxy and certificate settings.
   info "Installing the wheel and its dependencies with pip"
   PIP_LOG="$(mktemp "${TMPDIR:-/tmp}/hydradb-cli-install.XXXXXX")"
-  if ! "${pip_cmd[@]}" install "${PIP_FLAGS[@]}" "${mode[@]}" "$WHEEL_URL" >"$PIP_LOG" 2>&1; then
+  if ! PIP_USER=0 "${pip_cmd[@]}" install "${PIP_FLAGS[@]}" "${mode[@]}" "$WHEEL_URL" >"$PIP_LOG" 2>&1; then
     cat "$PIP_LOG" >&2
-    # Remove only a venv made by this run. A failed upgrade leaves the old
-    # install in place, because pip resolves everything before it uninstalls.
+    # Remove only a venv directory that did not exist before this run. A
+    # failed upgrade leaves the old install in place, because pip resolves
+    # everything before it uninstalls.
     if [ "$created" = "1" ]; then
       remove_new_venv
     fi
@@ -410,6 +568,7 @@ install_with_pip_user() {
   else
     "$PYTHON" -m pip install "${PIP_FLAGS[@]}" --user --upgrade "$WHEEL_URL"
   fi
+  remove_stale_marker
 }
 
 no_method_help() {
@@ -468,7 +627,13 @@ ${out}"
   fi
   case " ${out} " in
     *[[:space:]]"${VERSION}"[[:space:]]*) ;;
-    *) fail "Installation finished, but ${exe} reports '${out}', not ${PACKAGE_NAME} ${VERSION}." ;;
+    *)
+      fail "${PACKAGE_NAME} ${VERSION} was installed, but '${exe} --version' prints '${out}', not ${VERSION}.
+  The install cannot be checked, so the installer reports a failure. The files are not removed.
+  Please report this, with this output, at https://github.com/${REPO}/issues
+  To install a release that you know works, pin it:
+    curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=<x.y.z> bash"
+      ;;
   esac
   printf '%s\n' "$out"
 }
@@ -481,14 +646,26 @@ report() {
   info "Installed successfully with ${METHOD}"
 
   if [ "$LINK_SKIPPED" = "1" ]; then
-    warn "'${COMMAND_NAME}' in ${BIN_DIR} is another program, so it does not run this install."
-    warn "Remove ${BIN_DIR}/${COMMAND_NAME} and run the installer again, or run it again with HYDRADB_CLI_FORCE=1. Until then, run ${exe}."
+    if [ -n "$LINK_OLD_PIP" ]; then
+      warn "'${COMMAND_NAME}' in ${BIN_DIR} is the older pip --user copy, so it does not run this install."
+      warn "Remove it as shown above and run the installer again. Until then, run ${exe}."
+    else
+      warn "'${COMMAND_NAME}' in ${BIN_DIR} is another program, so it does not run this install."
+      warn "Remove ${BIN_DIR}/${COMMAND_NAME} and run the installer again, or run it again with HYDRADB_CLI_FORCE=1. Until then, run ${exe}."
+    fi
     return 0
   fi
 
+  # shellcheck disable=SC2016 # $PATH is meant for the user's profile or Dockerfile, not expanded here.
   if ! path_has "$bin_dir"; then
-    warn "${bin_dir} is not on your PATH. Add this line to ~/.bashrc (bash) or ~/.zshrc (zsh), then open a new terminal:"
-    # shellcheck disable=SC2016 # $PATH is meant for the user's profile, not expanded here.
+    if [ "$EUID" = "0" ]; then
+      # A root install is usually a container. RUN does not read ~/.bashrc.
+      warn "${bin_dir} is not on your PATH. In a Dockerfile, add this line after the install:"
+      printf '\n  ENV PATH="%s:$PATH"\n\n' "$bin_dir" >&2
+      warn "In a shell, add this line to ~/.bashrc (bash) or ~/.zshrc (zsh), then open a new terminal:"
+    else
+      warn "${bin_dir} is not on your PATH. Add this line to ~/.bashrc (bash) or ~/.zshrc (zsh), then open a new terminal:"
+    fi
     printf '\n  export PATH="%s:$PATH"\n\n' "$bin_dir" >&2
     return 0
   fi
@@ -513,7 +690,7 @@ main() {
   local python_version
   python_version="$("$PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')"
   info "Using Python ${python_version}"
-  if [ "$(id -u)" = "0" ]; then
+  if [ "$EUID" = "0" ]; then
     info "Installing for root only (HYDRADB_CLI_ALLOW_ROOT=1)"
   fi
 
@@ -543,15 +720,17 @@ main() {
     pipx)
       install_with_pipx
       bin_dir="$(pipx_bin_dir)"
-      # pipx only warns when a file it did not make is in the way. Check that
-      # the command in its bin directory is the one in its own venv.
-      venvs="$(pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || true)"
+      # check_pipx_target ran before pipx. This catches a file that came
+      # later or a pipx that did not link: the command in its bin directory
+      # must be the one in its own venv.
+      venvs="$(pipx_venvs_dir)"
       if [ -n "$venvs" ] && [ -d "$venvs" ]; then
         case "$(real_path "${bin_dir}/${COMMAND_NAME}")" in
           "$(real_path "$venvs")"/*) ;;
-          *) fail "pipx installed ${PACKAGE_NAME}, but ${bin_dir}/${COMMAND_NAME} is another file, so pipx did not link it. Remove that file, then run the installer again." ;;
+          *) fail "pipx installed ${PACKAGE_NAME}, but it did not link it. $(pipx_other_file_text "${bin_dir}/${COMMAND_NAME}")" ;;
         esac
       fi
+      remove_stale_marker
       report "$bin_dir" "${bin_dir}/${COMMAND_NAME}"
       ;;
     venv)
