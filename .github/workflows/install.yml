@@ -42,6 +42,8 @@ jobs:
 
   containers:
     runs-on: ubuntu-latest
+    # dnf and apt mirrors can hang; do not hold a runner for the 6-hour default.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -50,14 +52,21 @@ jobs:
           - u24-pip-venv
           - u24-pipx
           - u24-pyonly
+          - u24-venv-pipx
+          - u24-venv-other
+          - u24-pipx-other
           - u22-pip
           - u22-pipx
+          - u22-pip-other
           - d12-pip
           - d12-pipx
           - fedora-pip
           - fedora-pipx
           - slim
           - slim-upgrade
+          - slim-root
+          - slim-root-refuse
+          - bash32
     steps:
       - uses: actions/checkout@v4
       - name: Run install.sh in a clean container
