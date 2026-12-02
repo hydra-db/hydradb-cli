@@ -41,6 +41,25 @@ jobs:
       - name: Check package metadata
         run: twine check dist/*
 
+      # The curl installer runs `hydradb --version` after install and fails
+      # when it does not show the release version. That text comes from
+      # `__version__` in src/hydradb_cli/__init__.py, which is kept by hand
+      # next to pyproject.toml. Install the built wheel and check it here, so
+      # a missed bump fails the release, not every user's install.
+      - name: Verify the installed CLI reports the tag version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          expected="${TAG#v}"
+          python -m venv /tmp/verify
+          /tmp/verify/bin/pip install --quiet "dist/hydradb_cli-${expected}-py3-none-any.whl"
+          shown="$(/tmp/verify/bin/hydradb --version)"
+          echo "hydradb --version: ${shown}"
+          if [ "${shown##* }" != "${expected}" ]; then
+            echo "::error::The wheel for ${TAG} reports '${shown}'. Update __version__ in src/hydradb_cli/__init__.py to ${expected}."
+            exit 1
+          fi
+
       - name: Attach artifacts to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
