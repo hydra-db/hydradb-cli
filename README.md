@@ -54,22 +54,62 @@ The CLI installs four runtime dependencies automatically: `typer`, `httpx`, `ric
 curl -fsSL https://cli.hydradb.com/install | bash
 ```
 
-This downloads the wheel for the latest [GitHub release](https://github.com/hydra-db/hydradb-cli/releases) and installs it. Runtime dependencies still resolve from PyPI.
+This downloads the wheel for the latest [GitHub release](https://github.com/hydra-db/hydradb-cli/releases) and installs it. Runtime dependencies still resolve from PyPI. The installer needs Python 3.10 or higher.
+
+Run the installer as your user. Do not use `sudo`: the installer stops when it runs as root. To install for root on purpose (for example, in a container or a CI job), set `HYDRADB_CLI_ALLOW_ROOT=1`.
 
 The installer uses the first method that works:
 
 1. `pipx`, if `pipx` is on your `PATH`.
-2. A private virtual environment in `~/.local/share/hydradb-cli/venv`, with a link to `hydradb` in `~/.local/bin`. This works on Debian 12 and Ubuntu 24.04, where `pip install --user` is refused.
-3. `pip install --user`, only if your Python allows it.
+2. A private virtual environment in `~/.local/share/hydradb-cli/venv` (`$XDG_DATA_HOME/hydradb-cli/venv` if you set `XDG_DATA_HOME`), with a link to `hydradb` in `~/.local/bin`. Python must have the `venv` module and either `ensurepip` or pip 22.3 or higher.
+3. `pip install --user`, only if your Python allows it. Debian 12, Ubuntu 24.04 and Homebrew mark their Python as "externally managed" (PEP 668), so pip refuses `--user` there.
+4. If no method works, the installer stops and tells you what to install.
 
-If no method works, the installer stops and tells you to install `pipx` (for example, `sudo apt install pipx`).
-
-When you run the installer again, it upgrades the existing install with the same method. If `~/.local/bin/hydradb` exists and the installer did not make it, the installer does not change it.
-
-Install a specific version:
+On a stock Ubuntu 24.04 or Debian 12 desktop, Python has no pip and no `ensurepip`, so the installer stops. Install one of these packages first, then run the installer again:
 
 ```bash
-curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.2.0 bash
+sudo apt install python3-venv   # the smaller package
+# or
+sudo apt install pipx
+```
+
+When you run the installer again, it upgrades the existing install with the same method. If `~/.local/bin/hydradb` exists and the installer did not make it, the installer does not change it. Remove that file, or set `HYDRADB_CLI_FORCE=1` to replace it.
+
+At the end, the installer runs the new `hydradb --version`. If the version is not the one it installed, it stops with an error.
+
+#### macOS
+
+The `python3` from Apple is Python 3.9, which is too old. Install a newer Python (or pipx) with [Homebrew](https://brew.sh), then run the installer:
+
+```bash
+brew install python@3.12   # or: brew install pipx
+curl -fsSL https://cli.hydradb.com/install | bash
+```
+
+zsh is the default shell on macOS, and `~/.local/bin` is not on your `PATH`. Add it:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+#### Linux `PATH`
+
+If your shell cannot find `hydradb`, add `~/.local/bin` to your `PATH` (bash):
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+On Debian and Ubuntu, `~/.profile` adds `~/.local/bin` when it exists, so a new login shell also finds `hydradb`. If the installer names a different directory (the pipx or pip `--user` bin directory), use that directory instead.
+
+#### Install a specific version
+
+Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.1.1` or `v0.1.1`):
+
+```bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.1.1 bash
 ```
 
 Force reinstall:
@@ -108,28 +148,27 @@ hydradb --version
 # /// hydradb-cli 0.2.0
 ```
 
-If your shell cannot find `hydradb`, add the directory that the installer named to your `PATH`. For the default install, add this line to your shell profile:
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
+If your shell cannot find `hydradb`, see [Linux `PATH`](#linux-path) or [macOS](#macos).
 
 ### Uninstall
 
-Use the command for the method that the installer used. The installer prints the method on its last line ("Installed successfully with ...").
+Use the command for the method that the installer used. The installer prints the method in the line `Installed successfully with <method>`. These commands remove only what the installer made.
 
 ```bash
 # pipx
 pipx uninstall hydradb-cli
 
-# private virtual environment
-rm -rf ~/.local/share/hydradb-cli ~/.local/bin/hydradb
+# private virtual environment: remove the link only if it points into the venv
+[ "$(readlink ~/.local/bin/hydradb)" = "$HOME/.local/share/hydradb-cli/venv/bin/hydradb" ] && rm ~/.local/bin/hydradb
+rm -rf ~/.local/share/hydradb-cli
 
-# pip --user
+# pip --user: use the same Python as the installer (the "Using Python X.Y.Z" line)
 python3 -m pip uninstall hydradb-cli
 ```
 
-Your credentials in `~/.hydradb/config.json` stay. Run `hydradb logout` first to remove them.
+If you set `XDG_DATA_HOME`, use `$XDG_DATA_HOME/hydradb-cli` in place of `~/.local/share/hydradb-cli`. For pip `--user`, if the installer used Python 3.12 and `python3` is another version, run `python3.12 -m pip uninstall hydradb-cli`.
+
+The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not remove it. Run `hydradb logout` before you uninstall, or remove `~/.hydradb/` yourself.
 
 ---
 
