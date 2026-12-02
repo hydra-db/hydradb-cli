@@ -12,9 +12,6 @@ jobs:
   publish:
     name: publish
     runs-on: ubuntu-latest
-    env:
-      # Job-level, because a step's own `env` block is out of scope for its `if`.
-      HAS_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -50,11 +47,19 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" dist/* --clobber
 
-      # PyPI publishing is best-effort: the curl installer serves releases from
-      # GitHub, so a missing or expired token must not fail the release.
+      # This step runs after the wheel is attached to the GitHub release, so the
+      # curl installer already works if PyPI fails. PyPI is not optional,
+      # though: `pip install hydradb-cli` and `pipx install hydradb-cli` read
+      # it, so a missing token or a refused upload fails the run. A skipped
+      # upload used to leave the run green while PyPI stayed on 0.1.0.
+      # PYPI_TOKEN is an organization secret.
       - name: Publish to PyPI
-        if: env.HAS_PYPI_TOKEN == 'true'
         env:
           TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: twine upload dist/*
+          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+        run: |
+          if [ -z "${TWINE_PASSWORD}" ]; then
+            echo "::error::The PYPI_TOKEN secret is unset or not visible to this repository; the wheel is on the GitHub release but not on PyPI."
+            exit 1
+          fi
+          twine upload --skip-existing dist/*
