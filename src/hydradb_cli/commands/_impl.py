@@ -1033,15 +1033,18 @@ def do_database_readiness(
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                time.sleep(min(interval, remaining))
-                if time.monotonic() >= deadline:
-                    break
+                # When the next interval would reach the deadline, poll once more
+                # shortly before it instead of sleeping the budget away.
+                final = remaining <= interval
+                time.sleep(remaining - min(1.0, remaining / 2) if final else interval)
                 try:
                     result = wrapper.databases.readiness(database=tid)
                 except HydraDBClientError as e:
                     handle_api_error(e)
                 except httpx.RequestError as e:
                     handle_network_error(e)
+                if final:
+                    break
 
     def fmt(r: dict):
         infra = r.get("infra") or {}

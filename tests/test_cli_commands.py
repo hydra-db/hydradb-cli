@@ -978,27 +978,43 @@ class TestDatabase:
         assert result.exit_code == 1
         w.databases.readiness.assert_not_called()
 
-    def test_readiness_starts_no_request_after_the_budget(self, monkeypatch):
-        _auth()
+    def _fake_clock(self, monkeypatch, ready_at=None):
         now = [0.0]
+        starts = []
         monkeypatch.setattr("hydradb_cli.commands._impl.time.monotonic", lambda: now[0])
 
         def sleep(seconds):
+            assert seconds >= 0
             now[0] += seconds
 
         monkeypatch.setattr("hydradb_cli.commands._impl.time.sleep", sleep)
         w = MagicMock()
 
         def readiness(**_kw):
+            starts.append(now[0])
             now[0] += 0.5  # each request takes half a second
-            return {"infra": {"ready_for_ingestion": False}}
+            return {"infra": {"ready_for_ingestion": ready_at is not None and starts[-1] >= ready_at}}
 
         w.databases.readiness.side_effect = readiness
+        return w, starts
+
+    def test_readiness_starts_no_request_after_the_budget(self, monkeypatch):
+        _auth()
+        w, starts = self._fake_clock(monkeypatch)
         with _patch_wrapper(w):
-            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "1"])
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "12"])
         assert result.exit_code == 3
-        # First request at t=0 (ends 0.5), sleep to the 1s deadline, then stop.
-        assert w.databases.readiness.call_count == 1
+        assert starts and all(t < 12 for t in starts), starts
+        # Polls every 5 s, then once more before the deadline instead of sleeping it away.
+        assert starts[-1] > 10, starts
+
+    def test_readiness_sees_a_database_that_gets_ready_late_in_the_budget(self, monkeypatch):
+        _auth()
+        w, starts = self._fake_clock(monkeypatch, ready_at=2.0)
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "5"])
+        assert result.exit_code == 0, (result.output, starts)
+        assert all(t < 5 for t in starts), starts
 
     def test_monitor_merges_stats_and_readiness(self):
         _auth()
