@@ -426,7 +426,8 @@ def test_file_ingest_sends_accepted_keys(ok, tmp_path):
 @pytest.mark.parametrize(
     ("argv", "method", "path", "allowed"),
     [
-        (("delete", "k1", "k2", "-y"), "DELETE", "/context", {"database", "collection", "ids", "type"}),
+        # One id: the recorded answer deletes one, and a short count is a partial delete (exit 1).
+        (("delete", "k1", "-y"), "DELETE", "/context", {"database", "collection", "ids", "type"}),
         (
             ("feedback", "rid-1", "-f", "good", "--rating", "positive", "--ground-truth-source-id", "k1"),
             "POST",

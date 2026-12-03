@@ -10,6 +10,7 @@ to the SDK directly.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -687,18 +688,21 @@ def do_delete(
         missed = []
         count = result.get("deleted_count")
         deleted = count if isinstance(count, int) else len(clean_ids)
+    # Without per-id results a short count is still a partial delete.
+    partial = bool(missed) or deleted < len(clean_ids)
 
     print_result(
         result,
         lambda r: (
             f"[green]✓[/green] Deleted {deleted} {noun} from database [bold]{escape(tid)}[/bold]."
-            if not missed
+            if not partial
             else f"[yellow]![/yellow] Deleted {deleted} of {len(clean_ids)} {noun} from database "
             f"[bold]{escape(tid)}[/bold]."
         ),
     )
-    if missed:
-        err_console.print(f"  [hydra.error]\u2717[/hydra.error] Not found or not deleted: {escape(', '.join(missed))}")
+    if partial:
+        detail = escape(", ".join(missed)) if missed else "the API did not say which ids"
+        err_console.print(f"  [hydra.error]\u2717[/hydra.error] Not found or not deleted: {detail}")
         raise typer.Exit(code=1)
 
 
@@ -1015,15 +1019,23 @@ def do_database_readiness(
     tenant_id: str | None = None, *, wait: bool = False, timeout: float = 300.0, interval: float = 5.0
 ) -> None:
     tid = require_tenant_id(tenant_id)
-    if timeout <= 0:
+    if not (math.isfinite(timeout) and timeout > 0):
         print_error(f"--timeout must be a positive number of seconds, got {timeout:g}.")
     wrapper = get_wrapper()
+    # The budget starts before the first request, and no request starts after
+    # it runs out. A request already in flight can still take up to
+    # HYDRADB_TIMEOUT_SECONDS; that is the per-request limit, set separately.
+    deadline = time.monotonic() + timeout
     result = _execute("Checking readiness...", lambda: wrapper.databases.readiness(database=tid))
     if wait and not _ready(result):
-        deadline = time.monotonic() + timeout
         with spinner(f"Waiting for '{tid}' to be ready (up to {timeout:g}s)..."):
-            while not _ready(result) and time.monotonic() < deadline:
-                time.sleep(max(0.0, min(interval, deadline - time.monotonic())))
+            while not _ready(result):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(interval, remaining))
+                if time.monotonic() >= deadline:
+                    break
                 try:
                     result = wrapper.databases.readiness(database=tid)
                 except HydraDBClientError as e:

@@ -33,7 +33,7 @@
 
 ### Fixed
 
-- **`delete` reports the real count (OSS-108).** It printed "Deleted 2" when only one of two ids existed, and exited 0. It now counts from the API's per-id `results`, prints "Deleted 1 of 2", lists the ids that were not deleted on stderr, and exits 1.
+- **`delete` reports the real count (OSS-108).** It printed "Deleted 2" when only one of two ids existed, and exited 0. It now counts from the API's per-id `results`, prints "Deleted 1 of 2", lists the ids that were not deleted on stderr, and exits 1. A short `deleted_count` without per-id results also exits 1.
 - **`list` and `verify` never cut an id (OSS-109).** On an 80-column terminal the id was shortened with "…", so it could not be copied into `inspect` or `delete`. The id column now keeps its full width, and the title wraps.
 - **JSON-mode errors go to stderr (OSS-110).** `-o json` printed `{"success": false, ...}` on stdout, although the docs say errors go to stderr. stdout now only carries a result.
 - **`-o/--output` is accepted after the subcommand (OSS-110).** `hydradb list -o json` failed with "No such option: -o".

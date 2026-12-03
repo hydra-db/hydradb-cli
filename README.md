@@ -399,7 +399,7 @@ Create and manage databases.
 
 ```bash
 hydradb database create my-new-database
-hydradb database readiness my-new-database --wait --timeout 120 && hydradb ingest ./notes.md
+hydradb database readiness my-new-database --wait --timeout 120 && hydradb ingest ./notes.md --database my-new-database
 hydradb database collections
 hydradb database delete old-database --yes
 ```

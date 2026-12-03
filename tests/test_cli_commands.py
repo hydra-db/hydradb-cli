@@ -738,6 +738,14 @@ class TestDeleteReportsTheRealCount:
         assert result.exit_code == 0, result.output
         assert "Deleted 2 knowledge source(s)" in result.stdout
 
+    def test_a_short_count_without_results_is_still_partial(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Deleted 1 of 2" in result.stdout
+        assert "did not say which" in result.stderr
+
     def test_an_answer_without_results_falls_back_to_deleted_count(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
@@ -801,17 +809,34 @@ class TestOutputFlagAnywhere:
         [
             (["list", "-o", "json"], ["-o", "json", "list"]),
             (["-o", "json", "list"], ["-o", "json", "list"]),
-            # A value that is not a format is not the output flag: left alone.
-            (["ingest", "--text", "-o", "--title", "x"], ["ingest", "--text", "-o", "--title", "x"]),
+            (["database", "readiness", "t1", "-o", "json"], ["-o", "json", "database", "readiness", "t1"]),
+            # The value of another option is never taken, whatever it looks like.
+            (["ingest", "--text", "-ojson", "--no-infer"], ["ingest", "--text", "-ojson", "--no-infer"]),
+            (["ingest", "--text", "note", "--title", "-ojson"], ["ingest", "--text", "note", "--title", "-ojson"]),
+            (["ingest", "--text", "--output=json"], ["ingest", "--text", "--output=json"]),
+            (["ingest", "-t", "-o", "json"], ["ingest", "-t", "-o", "json"]),
+            (["ingest", "--text=x", "-o", "json"], ["-o", "json", "ingest", "--text=x"]),
             # Nothing after "--" is touched.
             (["query", "--", "-o", "json"], ["query", "--", "-o", "json"]),
             (["list", "--output=human"], ["--output=human", "list"]),
         ],
     )
     def test_hoist_output_flag(self, args, expected):
+        import typer
+
         from hydradb_cli.main import hoist_output_flag
 
-        assert hoist_output_flag(args) == expected
+        root = typer.main.get_command(app)
+        assert hoist_output_flag(args, root, root.context_class(root)) == expected
+
+    def test_a_text_that_looks_like_the_flag_is_stored_as_text(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"success_count": 1, "failed_count": 0, "results": [{"id": "m1"}]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", "-ojson", "--no-infer"])
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_args.kwargs["text"] == "-ojson"
+        assert w.context.ingest.call_args.kwargs["infer"] is False
 
 
 class TestJsonErrorsGoToStderr:
@@ -944,11 +969,36 @@ class TestDatabase:
         assert "after waiting 20s" in result.stderr
         assert 2 <= w.databases.readiness.call_count <= 6
 
-    def test_readiness_refuses_a_non_positive_timeout(self):
+    @pytest.mark.parametrize("timeout", ["0", "-5", "nan", "inf"])
+    def test_readiness_refuses_a_bad_timeout(self, timeout):
         _auth()
-        with _patch_wrapper(_wrapper()):
-            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "0"])
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", timeout])
         assert result.exit_code == 1
+        w.databases.readiness.assert_not_called()
+
+    def test_readiness_starts_no_request_after_the_budget(self, monkeypatch):
+        _auth()
+        now = [0.0]
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.monotonic", lambda: now[0])
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.sleep", sleep)
+        w = MagicMock()
+
+        def readiness(**_kw):
+            now[0] += 0.5  # each request takes half a second
+            return {"infra": {"ready_for_ingestion": False}}
+
+        w.databases.readiness.side_effect = readiness
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "1"])
+        assert result.exit_code == 3
+        # First request at t=0 (ends 0.5), sleep to the 1s deadline, then stop.
+        assert w.databases.readiness.call_count == 1
 
     def test_monitor_merges_stats_and_readiness(self):
         _auth()
