@@ -697,6 +697,144 @@ class TestListInspectDeleteRelationsVerify:
         assert "not found" in result.output
 
 
+_ID_A = "7064a76da3f3708526b14e398c7d4be0"
+_ID_B = "00000000000000000000000000000000"
+_NARROW = {"COLUMNS": "80", "TERM": "dumb", "NO_COLOR": "1"}
+
+
+class TestDeleteReportsTheRealCount:
+    """OSS-108: count from the per-id results, not from the ids that were sent."""
+
+    _PARTIAL = {
+        "success": True,
+        "deleted_count": 1,
+        "results": [
+            {"id": _ID_A, "deleted": True},
+            {"id": _ID_B, "deleted": False, "error": "Source not found or deletion failed"},
+        ],
+    }
+
+    def test_partial_delete_says_how_many_and_which_and_exits_1(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Deleted 1 of 2" in result.stdout
+        assert "Deleted 2" not in result.output
+        assert _ID_B in result.stderr and _ID_A not in result.stderr
+
+    def test_partial_delete_json_keeps_the_api_answer_on_stdout(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
+            result = runner.invoke(app, ["-o", "json", "delete", _ID_A, _ID_B, "--yes"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == self._PARTIAL
+
+    def test_full_delete_counts_every_id(self):
+        _auth()
+        answer = {"success": True, "deleted_count": 2, "results": [{"id": i, "deleted": True} for i in (_ID_A, _ID_B)]}
+        with _patch_wrapper(_wrapper(**{"context.delete": answer})):
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "Deleted 2 knowledge source(s)" in result.stdout
+
+    def test_an_answer_without_results_falls_back_to_deleted_count(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
+            result = runner.invoke(app, ["delete", _ID_A, "--yes"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "Deleted 1 knowledge source(s)" in result.stdout
+
+
+class TestIdsAreNeverCut:
+    """OSS-109: an id is copied into inspect/delete, so it must print whole at 80 columns."""
+
+    def test_list_prints_the_whole_id_on_a_narrow_terminal(self):
+        _auth()
+        rows = [{"id": _ID_A, "title": "a very long title " * 6, "type": "document"}]
+        with _patch_wrapper(_wrapper(**{"context.list": {"sources": rows, "total": 1}})):
+            result = runner.invoke(app, ["list"], env=_NARROW)
+        assert result.exit_code == 0
+        assert any(_ID_A in line for line in _lines(result)), result.output
+        assert max(len(line) for line in _lines(result)) <= 80
+
+    def test_verify_prints_the_whole_id_on_a_narrow_terminal(self):
+        _auth()
+        answer = {"statuses": [{"id": _ID_A, "indexing_status": "completed"}]}
+        with _patch_wrapper(_wrapper(**{"context.ingestion_status": answer})):
+            result = runner.invoke(app, ["verify", _ID_A], env=_NARROW)
+        assert result.exit_code == 0
+        assert any(_ID_A in line for line in _lines(result)), result.output
+
+
+class TestOutputFlagAnywhere:
+    """OSS-110: -o/--output is accepted after the subcommand too."""
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["list", "-o", "json"],
+            ["list", "--output", "json"],
+            ["list", "--output=json"],
+            ["list", "-ojson"],
+            ["list", "--kind", "knowledge", "-o", "json"],
+        ],
+    )
+    def test_output_after_the_subcommand(self, args):
+        _auth()
+        w = _wrapper(**{"context.list": {"sources": [{"id": "s1", "title": "T"}], "total": 1}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["sources"][0]["id"] == "s1"
+
+    def test_output_after_a_nested_subcommand(self):
+        _auth()
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": True}}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "-o", "json"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["infra"]["ready_for_ingestion"] is True
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (["list", "-o", "json"], ["-o", "json", "list"]),
+            (["-o", "json", "list"], ["-o", "json", "list"]),
+            # A value that is not a format is not the output flag: left alone.
+            (["ingest", "--text", "-o", "--title", "x"], ["ingest", "--text", "-o", "--title", "x"]),
+            # Nothing after "--" is touched.
+            (["query", "--", "-o", "json"], ["query", "--", "-o", "json"]),
+            (["list", "--output=human"], ["--output=human", "list"]),
+        ],
+    )
+    def test_hoist_output_flag(self, args, expected):
+        from hydradb_cli.main import hoist_output_flag
+
+        assert hoist_output_flag(args) == expected
+
+
+class TestJsonErrorsGoToStderr:
+    """OSS-110: in json mode, stdout carries only results."""
+
+    def test_a_json_error_is_on_stderr_only(self):
+        result = runner.invoke(app, ["-o", "json", "list"])  # no API key configured
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert json.loads(result.stderr)["success"] is False
+
+
+class TestHelpShowsNoPythonTypes:
+    """OSS-110: typer 0.27+ prints <bool>/<str> next to every flag; the pin keeps it out."""
+
+    @pytest.mark.parametrize("args", [["--help"], ["ingest", "--help"], ["database", "readiness", "--help"]])
+    def test_help(self, args):
+        result = runner.invoke(app, args, env=_WIDE)
+        assert result.exit_code == 0
+        for label in ("<bool>", "<str>", "&lt;", "list[str]"):
+            assert label not in result.output, result.output
+
+
 class TestDatabase:
     def test_create(self):
         _auth()
@@ -770,6 +908,47 @@ class TestDatabase:
             result = runner.invoke(app, ["database", "readiness", "t1"])
         assert result.exit_code == 0
         assert "ready" in result.output.lower()
+
+    def test_readiness_not_ready_exits_3(self):
+        _auth()
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": False}}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "database", "readiness", "t1"])
+        assert result.exit_code == 3
+        assert json.loads(result.stdout)["infra"]["ready_for_ingestion"] is False
+        assert "--wait" in result.stderr
+
+    def test_readiness_wait_polls_until_ready(self, monkeypatch):
+        _auth()
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.sleep", lambda s: None)
+        w = MagicMock()
+        w.databases.readiness.side_effect = [
+            {"infra": {"ready_for_ingestion": False}},
+            {"infra": {"ready_for_ingestion": False}},
+            {"infra": {"ready_for_ingestion": True}},
+        ]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait"])
+        assert result.exit_code == 0, result.output
+        assert w.databases.readiness.call_count == 3
+
+    def test_readiness_wait_gives_up_after_the_timeout(self, monkeypatch):
+        _auth()
+        clock = iter(range(0, 10_000, 5))
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.monotonic", lambda: next(clock))
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.sleep", lambda s: None)
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": False}}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "20"])
+        assert result.exit_code == 3
+        assert "after waiting 20s" in result.stderr
+        assert 2 <= w.databases.readiness.call_count <= 6
+
+    def test_readiness_refuses_a_non_positive_timeout(self):
+        _auth()
+        with _patch_wrapper(_wrapper()):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "0"])
+        assert result.exit_code == 1
 
     def test_monitor_merges_stats_and_readiness(self):
         _auth()

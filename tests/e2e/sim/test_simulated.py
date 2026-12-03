@@ -139,16 +139,19 @@ def test_failure_exits_non_zero_without_a_traceback(matrix, family, result, mode
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("message", HTTP_ERRORS, ("json",)))
 def test_failure_message_carries_status_and_server_message(matrix, family, result, mode):
     run = matrix[family, result, mode].run
-    error = run.json().get("error", "")
+    error = run.error_json().get("error", "")
     assert result in error, run.describe()
     assert server_message(result).strip() in error, run.describe()
 
 
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("json_error", FAILURES, ("json",)))
-def test_json_mode_failure_keeps_stdout_json(matrix, family, result, mode):
+def test_json_mode_failure_is_json_on_stderr_and_nothing_on_stdout(matrix, family, result, mode):
+    # The docs say errors go to stderr so `-o json` stdout only ever holds a
+    # result; a pipe into jq must not parse an error object as one (OSS-110).
     run = matrix[family, result, mode].run
-    body = json.loads(run.stdout)
+    body = run.error_json()
     assert body.get("success") is False and body.get("error"), run.describe()
+    assert run.stdout == "", run.describe()
 
 
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("budget", RESULTS))
@@ -195,7 +198,7 @@ def test_empty_object_does_not_crash(matrix, family, result, mode):
     run = matrix[family, result, mode].run
     assert "Traceback" not in run.output, run.describe()
     if mode == "json":
-        json.loads(run.stdout)
+        json.loads(run.stdout) if run.code == 0 else run.error_json()
 
 
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("headers", ("400",), ("json",)))
@@ -511,7 +514,7 @@ def test_ingest_refuses_an_acl_the_api_would_drop_or_refuse(ok, tmp_path, files)
     target = [str(note)] if files else ["--text", "Grace prefers tabs."]
     run, requests = ok("-o", "json", "ingest", *target, "--acl", PRINCIPALS[0])
     assert run.code != 0 and not requests, run.describe()
-    assert "--acl" in run.json()["error"] and "hydradb update" in run.json()["error"], run.describe()
+    assert "--acl" in run.error_json()["error"] and "hydradb update" in run.error_json()["error"], run.describe()
 
 
 # ── update: the whole access list, once, in the body ─────────────────────────

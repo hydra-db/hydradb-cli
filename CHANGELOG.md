@@ -31,6 +31,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`delete` reports the real count (OSS-108).** It printed "Deleted 2" when only one of two ids existed, and exited 0. It now counts from the API's per-id `results`, prints "Deleted 1 of 2", lists the ids that were not deleted on stderr, and exits 1.
+- **`list` and `verify` never cut an id (OSS-109).** On an 80-column terminal the id was shortened with "…", so it could not be copied into `inspect` or `delete`. The id column now keeps its full width, and the title wraps.
+- **JSON-mode errors go to stderr (OSS-110).** `-o json` printed `{"success": false, ...}` on stdout, although the docs say errors go to stderr. stdout now only carries a result.
+- **`-o/--output` is accepted after the subcommand (OSS-110).** `hydradb list -o json` failed with "No such option: -o".
+- **`--help` no longer shows `<bool>` and `<str>` on every flag (OSS-110).** typer 0.27 and later print the Python type of each option. `typer` is pinned below 0.27.
+
+### Changed
+
+- **`database readiness` exits 3 when the database is not ready (OSS-110).** It exited 0, so a script could not wait on it. `--wait` polls until the database is ready, and `--timeout` (default 300 seconds) sets how long.
+
 ### Added
 
 - **`hydradb feedback` — report whether a query's results were actually useful.** `POST /feedback` had no CLI surface. It correlates on one key, the `request_id` from the query's `meta`, and nothing else about the original query is re-sent, so nothing has to be trusted from the client.

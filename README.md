@@ -180,7 +180,8 @@ Valid keys: `api_key`, `database`, `collection`, `base_url` (the old `tenant_id`
 
 ### Global Options
 
-These flags go **before** the subcommand:
+`--version` goes before the subcommand. `--output` / `-o` can go before or after it
+(`hydradb -o json list` and `hydradb list -o json` are the same):
 
 | Flag | Description |
 |------|-------------|
@@ -197,6 +198,9 @@ hydradb -o json query "pricing" --kind knowledge | jq '.chunks[0].chunk_content'
 The `--output json` shape is a stable, documented contract — the wrapper unwraps
 the SDK response envelope back to the same plain-dict shape, so `jq` pipelines
 keep working across SDK updates.
+
+Errors always go to stderr, in JSON mode too (`{"success": false, "error": "..."}`),
+so stdout only carries a result. A failed command exits non-zero.
 
 ---
 
@@ -389,13 +393,13 @@ Create and manage databases.
 | `database list` | Lists all databases for the authenticated user | — |
 | `database collections [database]` | Lists collections within a database | — |
 | `database stats [database]` | Row-count statistics | — |
-| `database readiness [database]` | Whether the database is ready for ingestion | — |
+| `database readiness [database]` | Whether the database is ready for ingestion. Exits 0 when ready, 3 when not | `--wait`, `--timeout` (seconds, default 300) |
 | `database monitor [database]` | Merged stats + readiness | — |
 | `database delete <database>` | Permanently deletes a database. Asks for confirmation | `--yes` / `-y` |
 
 ```bash
 hydradb database create my-new-database
-hydradb database readiness
+hydradb database readiness my-new-database --wait --timeout 120 && hydradb ingest ./notes.md
 hydradb database collections
 hydradb database delete old-database --yes
 ```

@@ -26,6 +26,7 @@ remains available as a deprecated alias.
 """
 
 import typer
+from typer.core import TyperGroup
 
 from hydradb_cli import __version__
 from hydradb_cli.commands import (
@@ -42,7 +43,49 @@ from hydradb_cli.commands import (
 )
 from hydradb_cli.output import console, set_output_format
 
+_OUTPUT_FLAGS = ("-o", "--output")
+_OUTPUT_VALUES = ("human", "json")
+
+
+def hoist_output_flag(args: list[str]) -> list[str]:
+    """Move ``-o/--output <human|json>`` from anywhere in ``args`` to the front.
+
+    ``--output`` is a root option, so Click only reads it before the command
+    name, and ``hydradb list -o json`` failed with "No such option: -o".
+    gh, kubectl and aws take global flags anywhere, and agents write them that
+    way first. Only a flag followed by a valid format is moved, and nothing
+    after ``--`` is touched, so an option value that happens to be ``-o`` stays
+    where it is.
+    """
+    hoisted: list[str] = []
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            rest.extend(args[i:])
+            break
+        if arg in _OUTPUT_FLAGS and i + 1 < len(args) and args[i + 1] in _OUTPUT_VALUES:
+            hoisted += [arg, args[i + 1]]
+            i += 2
+            continue
+        if any(arg == f"{flag}{sep}{v}" for flag, sep in (("--output", "="), ("-o", "")) for v in _OUTPUT_VALUES):
+            hoisted.append(arg)
+        else:
+            rest.append(arg)
+        i += 1
+    return hoisted + rest
+
+
+class _OutputAnywhereGroup(TyperGroup):
+    """The root group: accepts ``-o/--output`` after the subcommand as well."""
+
+    def parse_args(self, ctx, args):  # type: ignore[no-untyped-def]
+        return super().parse_args(ctx, hoist_output_flag(list(args)))
+
+
 app = typer.Typer(
+    cls=_OutputAnywhereGroup,
     name="hydradb",
     help=(
         "[bold cyan]///[/bold cyan] HydraDB CLI\n\n"

@@ -67,12 +67,13 @@ class TestPrintError:
         captured = capsys.readouterr()
         assert "Something broke" in captured.err
 
-    def test_json_mode_prints_json(self, capsys):
+    def test_json_mode_prints_json_to_stderr(self, capsys):
         set_output_format("json")
         with pytest.raises((SystemExit, Exception)):
             print_error("Something broke")
-        output = capsys.readouterr().out
-        parsed = json.loads(output)
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        parsed = json.loads(captured.err)
         assert parsed["success"] is False
         assert "Something broke" in parsed["error"]
 

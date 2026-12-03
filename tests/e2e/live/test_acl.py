@@ -165,7 +165,7 @@ def test_inspect_denied_is_an_honest_not_found(world: World):
                 run = world.cli_json(*args) if json_mode else world.cli(*args)
                 _refused(run, "not found")
                 if json_mode:
-                    assert run.json()["success"] is False, run.describe()
+                    assert run.error_json()["success"] is False, run.describe()
                 assert not _leaks(run, hidden, asked=item), run.describe()
                 assert item.text not in run.output, run.describe()
 
