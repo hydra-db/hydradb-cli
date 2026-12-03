@@ -239,12 +239,11 @@ class TestIngest:
         f2 = tmp_path / "b.txt"
         f1.write_text("aaa")
         f2.write_text("bbb")
-        w = _wrapper(**{"context.ingest_many": {"success_count": 2, "failed_count": 0, "results": []}})
+        w = _wrapper(**{"context.ingest": {"success_count": 1, "failed_count": 0, "results": []}})
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", str(f1), str(f2)])
-        assert result.exit_code == 0
-        assert w.context.ingest_many.called
-        assert len(w.context.ingest_many.call_args.kwargs["documents"]) == 2
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_count == 2
 
     def test_ingest_empty_text_fails(self):
         _auth()
@@ -323,7 +322,246 @@ class TestIngest:
             result = runner.invoke(app, ["ingest", str(f), *kind, "--acl", "alice@corp.com"], env=_WIDE)
         assert result.exit_code == 1
         assert "--acl" in result.output and "hydradb update" in result.output
-        w.context.ingest_many.assert_not_called()
+        w.context.ingest.assert_not_called()
+
+
+def _file_wrapper(results=None, existing=(), side_effect=None):
+    """A wrapper whose single-file ingest answers like the API: one result per call.
+
+    ``results`` maps a file label to the result item the API returns for it
+    (default: queued). ``existing`` are the ids ``context.list`` reports as stored.
+    """
+    w = MagicMock()
+    w.context.list.return_value = {"sources": [{"id": i} for i in existing]}
+
+    def ingest(**kw):
+        name = kw["documents"][0]
+        sid = json.loads(kw["document_metadata"])[0]["id"]
+        if side_effect and name in side_effect:
+            raise side_effect[name]
+        item = {"id": sid, "filename": name.rsplit("/", 1)[-1], "status": "queued", "error": None, "error_code": None}
+        item.update((results or {}).get(name, {}))
+        failed = item["status"] == "failed"
+        return {"success_count": 0 if failed else 1, "failed_count": 1 if failed else 0, "results": [item]}
+
+    w.context.ingest.side_effect = ingest
+    return w
+
+
+def _sent(w) -> dict[str, dict]:
+    """Per uploaded file label: the content type and the document_metadata item sent."""
+    out = {}
+    for call in w.context.ingest.call_args_list:
+        name, _fh, ctype = call.kwargs["documents"]
+        out[name] = {"content_type": ctype, "meta": json.loads(call.kwargs["document_metadata"])[0]}
+    return out
+
+
+class TestFileIngest:
+    """OSS-106 / OSS-107: file ids, labels, content types, partial failure."""
+
+    def _tree(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "docs").mkdir()
+        (tmp_path / "blog").mkdir()
+        (tmp_path / "docs" / "README.md").write_text("# docs")
+        (tmp_path / "blog" / "README.md").write_text("# blog")
+        (tmp_path / "Dockerfile").write_text("FROM python:3.12\n")
+        (tmp_path / "blob").write_bytes(b"\x00\x01binary")
+        (tmp_path / "empty.txt").write_text("")
+
+    def test_id_comes_from_the_relative_path_not_the_content(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_identity, file_source_id
+
+        monkeypatch.chdir(tmp_path)
+        f = tmp_path / "notes.md"
+        f.write_text("v1")
+        first = file_source_id(file_identity(f, tmp_path)[1])
+        f.write_text("v2, edited")
+        assert file_source_id(file_identity(f, tmp_path)[1]) == first
+        (tmp_path / "copy.md").write_text("v2, edited")
+        assert file_source_id(file_identity(tmp_path / "copy.md", tmp_path)[1]) != first
+        assert len(first) == 32 and all(c in "0123456789abcdef" for c in first)
+
+    def test_same_name_in_two_folders_gets_two_ids_and_path_labels(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "docs/README.md", "blog/README.md"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        sent = _sent(w)
+        assert set(sent) == {"docs/README.md", "blog/README.md"}
+        assert sent["docs/README.md"]["meta"]["id"] != sent["blog/README.md"]["meta"]["id"]
+        assert sent["docs/README.md"]["meta"]["additional_metadata"] == {"path": "docs/README.md"}
+        assert "docs/README.md" in result.output and "blog/README.md" in result.output
+
+    def test_reingest_sends_the_same_id(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        ids = []
+        for content in ("v1", "v2"):
+            (tmp_path / "docs" / "README.md").write_text(content)
+            w = _file_wrapper()
+            with _patch_wrapper(w):
+                assert runner.invoke(app, ["ingest", "docs/README.md"]).exit_code == 0
+            ids.append(_sent(w)["docs/README.md"]["meta"]["id"])
+        assert ids[0] == ids[1]
+
+    @pytest.mark.parametrize(("upsert", "sent"), [([], True), (["--no-upsert"], False)])
+    def test_upsert_flag_reaches_every_file(self, tmp_path, monkeypatch, upsert, sent):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            assert runner.invoke(app, ["ingest", "docs/README.md", *upsert]).exit_code == 0
+        assert w.context.ingest.call_args.kwargs["upsert"] is sent
+
+    def test_new_and_updated_are_reported_per_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_source_id
+
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper(existing=[file_source_id("docs/README.md")])
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "docs/README.md", "blog/README.md"])
+        assert result.exit_code == 0, result.output
+        actions = {r["file"]: r["action"] for r in json.loads(result.stdout)["results"]}
+        assert actions == {"docs/README.md": "updated", "blog/README.md": "new"}
+
+    def test_a_failed_lookup_does_not_stop_the_upload(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        w.context.list.side_effect = HydraDBClientError(500, "boom")
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "docs/README.md"])
+        assert result.exit_code == 0, result.output
+        assert "action" not in json.loads(result.stdout)["results"][0]
+
+    def test_content_type_is_guessed(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            runner.invoke(app, ["ingest", "docs/README.md", "Dockerfile", "blob"])
+        types = {name: v["content_type"] for name, v in _sent(w).items()}
+        assert types == {
+            "docs/README.md": "text/markdown",
+            "Dockerfile": "text/plain",
+            "blob": "application/octet-stream",
+        }
+
+    def test_bad_files_are_skipped_and_the_rest_uploaded(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        args = ["ingest", "missing.md", "docs", "empty.txt", "docs/README.md", "docs/README.md"]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, args, env=_WIDE)
+        assert result.exit_code == 1
+        assert list(_sent(w)) == ["docs/README.md"]
+        for reason in ("file not found", "is a directory", "file is empty", "listed more than once"):
+            assert reason in result.output
+        assert "4 skipped of 5 file(s)" in result.output
+
+    def test_skips_are_in_the_json_and_exit_1(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "missing.md", "docs/README.md"])
+        assert result.exit_code == 1
+        body = json.loads(result.stdout)
+        assert (body["success_count"], body["failed_count"], body["skipped_count"]) == (1, 0, 1)
+        assert body["results"][0] == {
+            "file": "missing.md",
+            "id": None,
+            "status": "skipped",
+            "error": "file not found",
+            "error_code": None,
+        }
+
+    def test_every_file_bad_uploads_nothing(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "missing.md", "empty.txt"], env=_WIDE)
+        assert result.exit_code == 1
+        w.context.ingest.assert_not_called()
+        assert "No file was uploaded" in result.output
+
+    def test_a_refused_file_fails_the_command_but_not_the_batch(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        refused = {"status": "failed", "error": "This file format isn't supported.", "error_code": "E1002"}
+        w = _file_wrapper(results={"blob": refused})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "blob", "docs/README.md"], env=_WIDE)
+        assert result.exit_code == 1
+        assert w.context.ingest.call_count == 2
+        blob_line = next(line for line in _lines(result) if "blob" in line)
+        assert "errored" in blob_line and "isn't supported" in blob_line
+        # The refused file was not stored, so no id is offered for it.
+        assert re.search(r"[0-9a-f]{32}", blob_line) is None
+        assert "1 failed of 2 file(s)" in result.output
+
+    def test_an_api_error_on_one_file_does_not_stop_the_batch(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper(side_effect={"blob": HydraDBClientError(413, "file too large")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "blob", "docs/README.md"])
+        assert result.exit_code == 1
+        rows = json.loads(result.stdout)["results"]
+        assert rows[0]["status"] == "failed" and "413" in rows[0]["error"]
+        assert rows[1]["status"] == "queued"
+
+    def test_an_auth_error_stops_the_batch(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper(side_effect={"blob": HydraDBClientError(401, "bad key")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "blob", "docs/README.md"], env=_WIDE)
+        assert result.exit_code == 1
+        assert w.context.ingest.call_count == 1
+        assert "HTTP 401" in result.output
+
+    def test_root_sets_the_relative_path(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--root", "docs", "docs/README.md"])
+        assert result.exit_code == 0, result.output
+        assert list(_sent(w)) == ["README.md"]
+
+    def test_a_file_outside_root_sends_only_its_name(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
+        outside.write_text("x")
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--root", "docs", str(outside)])
+        assert result.exit_code == 0, result.output
+        sent = _sent(w)
+        assert list(sent) == [outside.name]
+        assert "additional_metadata" not in sent[outside.name]["meta"]
+
+    def test_root_without_files_is_refused(self):
+        _auth()
+        with _patch_wrapper(_wrapper()):
+            result = runner.invoke(app, ["ingest", "--text", "hi", "--root", "."])
+        assert result.exit_code == 1
+        assert "--root" in result.output
 
 
 _UPDATED = {"id": "k1", "collection": "c1", "updated": True, "acl_updated": True, "additional_metadata_keys": []}

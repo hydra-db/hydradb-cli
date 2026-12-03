@@ -291,6 +291,7 @@ file arguments are always knowledge sources.
 | `--infer` / `--no-infer` | Extract insights and build the knowledge graph (default on) |
 | `--markdown` | Treat text as markdown (memory only) |
 | `--upsert` / `--no-upsert` | Update existing items with the same `source_id` (default on) |
+| `--root` | Files only. Directory that file paths are taken relative to (default: the current directory) |
 | `--acl` | Principal allowed to see the item, repeatable. Knowledge text only. Omit to leave the item unrestricted |
 
 ```bash
@@ -304,6 +305,16 @@ echo "piped note" | hydradb ingest
 
 `--text`, `--title`, `--source-id`, `--user-name`, `--markdown` and `--no-infer` do not
 apply to file ingest and are rejected rather than silently ignored.
+
+A file's id comes from its path relative to `--root`, not from its content. Ingest an
+edited `docs/notes.md` again and it replaces the earlier version (with `--no-upsert` the
+API refuses it). The relative path is stored as the item's `additional_metadata.path`.
+The output has one row per file: its path, its id, and whether it is `new` or `updated`.
+A file that cannot be read is skipped with a reason, and the other files are still
+uploaded. The command exits 1 when any file was skipped or failed.
+
+The content type is guessed from the extension. A file with no known extension
+(`Dockerfile`, `LICENSE`) is sent as `text/plain` when it is UTF-8 text.
 
 The API takes an access list at ingest only for knowledge text. `--acl` with a memory or a
 file is rejected: ingest it, then set its access list with `hydradb update <id> --acl ...`.
