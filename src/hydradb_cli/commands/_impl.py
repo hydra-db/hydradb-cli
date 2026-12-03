@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -406,7 +407,8 @@ def _looks_like_utf8_text(path: Path) -> bool:
         head.decode("utf-8")
     except UnicodeDecodeError as e:
         # A multi-byte character cut at the end of the sample is still text.
-        return len(head) == _SNIFF_BYTES and e.start >= len(head) - 3
+        # Only "unexpected end of data" is a cut; an invalid byte is binary.
+        return len(head) == _SNIFF_BYTES and e.reason == "unexpected end of data"
     return True
 
 
@@ -431,13 +433,24 @@ def file_identity(path: Path, root: Path) -> tuple[str, str]:
     ``blog/a.md`` stay apart and the same file keeps the same id from run to run.
     Outside ``root`` the label is the file name (an absolute path would send the
     local directory layout to the server) and the key is the absolute path.
+
+    Symlinks are not followed for the key: ``current.md`` keeps its id when it is
+    pointed at a new target, so a re-ingest replaces the earlier upload. The
+    resolved paths are tried only when the plain ones do not nest (a symlinked
+    working directory, for example).
+
+    The id covers the path inside the root, not the root itself, so the same
+    checkout gets the same ids on a laptop and in CI. Two projects that share a
+    collection therefore need different collections, or a common ``--root``.
     """
-    resolved = path.resolve()
-    try:
-        rel = resolved.relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.name, resolved.as_posix()
-    return rel, rel
+    plain = Path(os.path.abspath(path))
+    for file, base in ((plain, Path(os.path.abspath(root))), (path.resolve(), root.resolve())):
+        try:
+            rel = file.relative_to(base).as_posix()
+        except ValueError:
+            continue
+        return rel, rel
+    return path.name, plain.as_posix()
 
 
 def file_source_id(key: str) -> str:
@@ -453,13 +466,13 @@ def file_source_id(key: str) -> str:
 
 def _skip_reason(path: Path) -> str | None:
     """Why ``path`` cannot be uploaded, or None when it can."""
-    if not path.exists():
-        return "file not found"
-    if path.is_dir():
-        return "is a directory"
-    if not path.is_file():
-        return "not a regular file"
     try:
+        if not path.exists():
+            return "file not found"
+        if path.is_dir():
+            return "is a directory"
+        if not path.is_file():
+            return "not a regular file"
         if path.stat().st_size == 0:
             return "file is empty"
         with path.open("rb"):
@@ -575,6 +588,10 @@ def do_ingest_knowledge_files(
             if row["status"] not in ("failed", "errored") and existing is not None:
                 row["action"] = "updated" if row["id"] in existing else "new"
 
+    for r in rows:
+        # A refused or skipped file was not stored by this run: offer no id for it.
+        if r.get("status") in ("failed", "errored", "skipped"):
+            r["id"] = None
     failed = sum(1 for r in rows if r.get("status") in ("failed", "errored"))
     skipped = sum(1 for r in rows if r.get("status") == "skipped")
     summary = {
@@ -601,9 +618,7 @@ def do_ingest_knowledge_files(
                     result_text = f"{item['action']}, {result_text}"
                 if item.get("error"):
                     result_text += f" [red]({escape(item['error'])})[/red]"
-            # A refused file was not stored, so its id points at nothing: do not offer it.
-            sid = item.get("id") if status not in ("failed", "errored", "skipped") else None
-            table.add_row(escape(item["file"]), sid or "[dim]-[/dim]", result_text)
+            table.add_row(escape(item["file"]), item.get("id") or "[dim]-[/dim]", result_text)
         ok = r["success_count"]
         border = "green" if ok == len(r["results"]) else "yellow" if ok else "red"
         return Panel(

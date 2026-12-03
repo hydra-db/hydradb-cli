@@ -309,6 +309,9 @@ apply to file ingest and are rejected rather than silently ignored.
 A file's id comes from its path relative to `--root`, not from its content. Ingest an
 edited `docs/notes.md` again and it replaces the earlier version (with `--no-upsert` the
 API refuses it). The relative path is stored as the item's `additional_metadata.path`.
+The id does not include the root, so the same checkout gets the same ids on a laptop and
+in CI. Two projects that share a collection should use different collections (or one
+`--root` above both), or a `README.md` from one replaces the other's.
 The output has one row per file: its path, its id, and whether it is `new` or `updated`.
 A file that cannot be read is skipped with a reason, and the other files are still
 uploaded. The command exits 1 when any file was skipped or failed.

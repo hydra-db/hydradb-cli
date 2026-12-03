@@ -8,6 +8,7 @@ stderr deprecation warning.
 
 import json
 import re
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -555,6 +556,69 @@ class TestFileIngest:
         sent = _sent(w)
         assert list(sent) == [outside.name]
         assert "additional_metadata" not in sent[outside.name]["meta"]
+
+    def test_an_unreadable_path_is_skipped_not_fatal(self, tmp_path, monkeypatch):
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        real_exists = Path.exists
+
+        def exists(self):
+            if self.name == "locked.md":
+                raise PermissionError(13, "Permission denied")
+            return real_exists(self)
+
+        monkeypatch.setattr(Path, "exists", exists)
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "locked.md", "docs/README.md"])
+        assert result.exit_code == 1
+        rows = json.loads(result.stdout)["results"]
+        assert rows[0]["status"] == "skipped" and "Permission denied" in rows[0]["error"]
+        assert list(_sent(w)) == ["docs/README.md"]
+
+    def test_json_offers_no_id_for_a_refused_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        self._tree(tmp_path, monkeypatch)
+        _auth()
+        refused = {"status": "failed", "error": "A source with this file already exists.", "error_code": "E9003"}
+        w = _file_wrapper(
+            results={"Dockerfile": refused}, side_effect={"blob": HydraDBClientError(413, "file too large")}
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "Dockerfile", "blob", "docs/README.md"])
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["Dockerfile"]["id"] is None and rows["blob"]["id"] is None
+        assert rows["docs/README.md"]["id"]
+
+    def test_a_symlink_keeps_its_id_when_retargeted(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_identity
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "v1.md").write_text("one")
+        (tmp_path / "v2.md").write_text("two")
+        link = tmp_path / "current.md"
+        link.symlink_to(tmp_path / "v1.md")
+        first = file_identity(Path("current.md"), tmp_path)
+        link.unlink()
+        link.symlink_to(tmp_path / "v2.md")
+        assert file_identity(Path("current.md"), tmp_path) == first == ("current.md", "current.md")
+
+    @pytest.mark.parametrize(
+        ("tail", "is_text"),
+        [
+            # A 3-byte character cut by the 8 KiB sample is still text.
+            ("€".encode()[:2], True),
+            # An invalid byte at the same place is not.
+            (b"\xff", False),
+        ],
+    )
+    def test_utf8_sniff_at_the_sample_boundary(self, tmp_path, tail, is_text):
+        from hydradb_cli.commands._impl import _SNIFF_BYTES, _looks_like_utf8_text
+
+        f = tmp_path / "noext"
+        f.write_bytes(b"a" * (_SNIFF_BYTES - len(tail)) + tail + b"more")
+        assert _looks_like_utf8_text(f) is is_text
 
     def test_root_without_files_is_refused(self):
         _auth()
