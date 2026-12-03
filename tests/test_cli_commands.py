@@ -966,7 +966,7 @@ class TestDatabase:
         with _patch_wrapper(w):
             result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "20"])
         assert result.exit_code == 3
-        assert "after waiting 20s" in result.stderr
+        assert "within the 20s --timeout" in result.stderr
         assert 2 <= w.databases.readiness.call_count <= 6
 
     @pytest.mark.parametrize("timeout", ["0", "-5", "nan", "inf"])
@@ -1007,6 +1007,23 @@ class TestDatabase:
         assert starts and all(t < 12 for t in starts), starts
         # Polls every 5 s, then once more before the deadline instead of sleeping it away.
         assert starts[-1] > 10, starts
+
+    def test_readiness_starts_no_request_when_a_sleep_overruns_the_deadline(self, monkeypatch):
+        _auth()
+        w, starts = self._fake_clock(monkeypatch)
+
+        def late_sleep(seconds):
+            # The process is descheduled: every sleep ends 10 s late.
+            import hydradb_cli.commands._impl as impl
+
+            impl_now = impl.time.monotonic()
+            monkeypatch.setattr("hydradb_cli.commands._impl.time.monotonic", lambda: impl_now + seconds + 10)
+
+        monkeypatch.setattr("hydradb_cli.commands._impl.time.sleep", late_sleep)
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "readiness", "t1", "--wait", "--timeout", "3"])
+        assert result.exit_code == 3
+        assert len(starts) == 1, starts
 
     def test_readiness_sees_a_database_that_gets_ready_late_in_the_budget(self, monkeypatch):
         _auth()

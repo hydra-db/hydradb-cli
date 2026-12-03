@@ -1037,6 +1037,8 @@ def do_database_readiness(
                 # shortly before it instead of sleeping the budget away.
                 final = remaining <= interval
                 time.sleep(remaining - min(1.0, remaining / 2) if final else interval)
+                if time.monotonic() >= deadline:
+                    break  # the sleep overran the budget: start no request after it
                 try:
                     result = wrapper.databases.readiness(database=tid)
                 except HydraDBClientError as e:
@@ -1059,7 +1061,7 @@ def do_database_readiness(
 
     print_result(result, fmt)
     if not _ready(result):
-        why = f"after waiting {timeout:g}s" if wait else "yet; pass --wait to wait for it"
+        why = f"at the last check within the {timeout:g}s --timeout" if wait else "yet; pass --wait to wait for it"
         err_console.print(f"  [hydra.warning]![/hydra.warning] Database '{escape(tid)}' is not ready {why}.")
         raise typer.Exit(code=EXIT_NOT_READY)
 
