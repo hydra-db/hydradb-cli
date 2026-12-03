@@ -604,6 +604,18 @@ class TestFileIngest:
         link.symlink_to(tmp_path / "v2.md")
         assert file_identity(Path("current.md"), tmp_path) == first == ("current.md", "current.md")
 
+    def test_dotdot_through_a_symlinked_folder_names_the_real_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_identity
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "other" / "subdir").mkdir(parents=True)
+        (tmp_path / "notes.md").write_text("root notes")
+        (tmp_path / "other" / "notes.md").write_text("other notes")
+        (tmp_path / "link").symlink_to(tmp_path / "other" / "subdir")
+        # The OS opens other/notes.md for link/../notes.md, so that is its identity.
+        assert file_identity(Path("link/../notes.md"), tmp_path) == ("other/notes.md", "other/notes.md")
+        assert file_identity(Path("notes.md"), tmp_path) == ("notes.md", "notes.md")
+
     @pytest.mark.parametrize(
         ("tail", "is_text"),
         [

@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -434,23 +433,21 @@ def file_identity(path: Path, root: Path) -> tuple[str, str]:
     Outside ``root`` the label is the file name (an absolute path would send the
     local directory layout to the server) and the key is the absolute path.
 
-    Symlinks are not followed for the key: ``current.md`` keeps its id when it is
-    pointed at a new target, so a re-ingest replaces the earlier upload. The
-    resolved paths are tried only when the plain ones do not nest (a symlinked
-    working directory, for example).
+    The folder part of the path is resolved (so ``link/../notes.md`` names the
+    file the OS will open), but the file name itself is not: ``current.md``
+    keeps its id when the symlink is pointed at a new target, so a re-ingest
+    replaces the earlier upload.
 
     The id covers the path inside the root, not the root itself, so the same
     checkout gets the same ids on a laptop and in CI. Two projects that share a
     collection therefore need different collections, or a common ``--root``.
     """
-    plain = Path(os.path.abspath(path))
-    for file, base in ((plain, Path(os.path.abspath(root))), (path.resolve(), root.resolve())):
-        try:
-            rel = file.relative_to(base).as_posix()
-        except ValueError:
-            continue
-        return rel, rel
-    return path.name, plain.as_posix()
+    plain = path.parent.resolve() / path.name
+    try:
+        rel = plain.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name, plain.as_posix()
+    return rel, rel
 
 
 def file_source_id(key: str) -> str:
