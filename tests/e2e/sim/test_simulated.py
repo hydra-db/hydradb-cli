@@ -93,6 +93,38 @@ def _cells(check: str, results: tuple[str, ...], modes: tuple[str, ...] = MODES,
 class Cell:
     run: Run
     requests: list[Recorded]
+    discovery: list[Recorded]
+
+
+def _partition_requests(requests: list[Recorded], argv: tuple[str, ...]) -> tuple[list[Recorded], list[Recorded]]:
+    args = argv[2:] if argv[:2] in (("-o", "json"), ("--output", "json")) else argv
+    command = " ".join(args[:2]) if args[0] in ("fetch", "memories", "knowledge", "recall") else args[0]
+    expects_discovery = command in {
+        "ingest",
+        "list",
+        "query",
+        "delete",
+        "relations",
+        "subgraph",
+        "fetch sources",
+        "fetch relations",
+        "memories list",
+        "memories delete",
+        "knowledge delete",
+        "recall full",
+        "recall keyword",
+        "recall preferences",
+    }
+    discovery = [r for r in requests if (r.method, r.path) == ("GET", "/databases")]
+    targets = [r for r in requests if (r.method, r.path) != ("GET", "/databases")]
+    assert len(discovery) == int(expects_discovery), [(r.method, r.path) for r in requests]
+    for request in discovery:
+        assert request.query == {} and request.body is None
+        assert request.headers.get("api-version") == "2"
+        assert request.headers.get("authorization") == f"Bearer {API_KEY}"
+        assert "x-hydradb-e2e-harness" not in request.headers
+    assert len(targets) + len(discovery) == len(requests)
+    return targets, discovery
 
 
 @pytest.fixture(scope="module")
@@ -123,7 +155,8 @@ def matrix(sim) -> dict[tuple[str, str, str], Cell]:
         }
         argv = ["-o", "json", *FAMILIES[family].argv] if mode == "json" else list(FAMILIES[family].argv)
         run = run_cli(argv, home=home, env=env, timeout=120)
-        return job, Cell(run, sim.requests(run_id))
+        targets, discovery = _partition_requests(sim.requests(run_id), FAMILIES[family].argv)
+        return job, Cell(run, targets, discovery)
 
     with ThreadPoolExecutor(max_workers=32) as pool:
         return dict(pool.map(one, jobs))
@@ -200,7 +233,8 @@ def test_empty_object_does_not_crash(matrix, family, result, mode):
 
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("headers", ("400",), ("json",)))
 def test_every_request_is_versioned_authenticated_and_unmarked(matrix, family, result, mode):
-    for req in matrix[family, result, mode].requests:
+    cell = matrix[family, result, mode]
+    for req in [*cell.requests, *cell.discovery]:
         assert req.headers.get("api-version") == "2", req.path
         assert req.headers.get("authorization") == f"Bearer {API_KEY}", req.path
         assert "x-hydradb-e2e-harness" not in req.headers, req.path
@@ -219,6 +253,18 @@ def _data(name: str):
     return FIXTURES[name]["body"]["data"]
 
 
+def _expected_payload(name: str, *, context_scope: bool = False):
+    expected = {**_data(name), "request_id": FIXTURES[name]["body"]["meta"]["request_id"]}
+    if context_scope:
+        expected["scope"] = {
+            "database": DATABASE,
+            "collection": None,
+            "database_source": "default",
+            "collection_source": "server_default",
+        }
+    return expected
+
+
 @pytest.fixture(scope="module")
 def ok(sim):
     home = Path(tempfile.mkdtemp(prefix="hydradb-e2e-sim-ok-"))
@@ -232,7 +278,8 @@ def ok(sim):
             "HYDRADB_DATABASE": DATABASE,
         }
         run = run_cli(list(argv), home=home, env=env, stdin=stdin)
-        return run, sim.requests(run_id)
+        targets, _ = _partition_requests(sim.requests(run_id), argv)
+        return run, targets
 
     return call
 
@@ -270,7 +317,7 @@ def test_memory_list_json_keeps_every_stored_field(ok):
 
 def test_inspect_json_and_human_keep_the_content(ok):
     run, _ = ok("-o", "json", "inspect", "rec-k1")
-    assert run.json() == _data("inspect.ok")
+    assert run.json() == _expected_payload("inspect.ok", context_scope=True)
     human, _ = ok("inspect", "rec-k1")
     assert _unwrapped(_data("inspect.ok")["content"]) in _unwrapped(human.stdout)
 
@@ -304,7 +351,7 @@ def test_read_json_output_is_the_api_payload(ok, argv, fixture):
     run, _ = ok("-o", "json", *argv)
     assert run.code == 0, run.describe()
     if fixture:
-        assert run.json() == _data(fixture)
+        assert run.json() == _expected_payload(fixture, context_scope=argv[0] != "database")
     else:
         assert run.json()["collections"] == _data("graph.collections")["collections"]
 
@@ -393,10 +440,20 @@ def test_knowledge_text_ingest_sends_accepted_keys(ok):
 @pytest.mark.parametrize("flag", ["--no-upsert", "--user-name=grace", "--markdown", "--no-infer"])
 def test_knowledge_text_ingest_honours_or_refuses_every_flag(ok, flag):
     run, requests = ok("ingest", "--kind", "knowledge", "--text", "ledger text", "--source-id", "k1", flag)
+    if flag == "--markdown":
+        assert run.code == 0, run.describe()
     if run.code != 0:
         return
     (req,) = _ingest_requests(requests)
     form, (item,) = req.body, json.loads(req.body["app_knowledge"])
+    if flag == "--markdown":
+        assert form == {
+            "database": DATABASE,
+            "type": "knowledge",
+            "app_knowledge": json.dumps([{"id": "k1", "content": {"text": "ledger text"}}]),
+        }
+        assert "markdown" not in run.stderr
+        return
     sent = {
         "--no-upsert": form.get("upsert") == "false",
         "--user-name=grace": item.get("user_name") == "grace",
@@ -564,4 +621,4 @@ def test_update_finds_the_default_collection_from_the_item_row(ok):
 def test_update_json_output_is_the_api_payload(ok):
     run, _ = ok("-o", "json", "update", "rec-k1", "--public", "--collection", "sim-c")
     assert run.code == 0, run.describe()
-    assert run.json() == _data("update.ok")
+    assert run.json() == _expected_payload("update.ok")

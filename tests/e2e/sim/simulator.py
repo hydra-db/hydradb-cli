@@ -198,6 +198,18 @@ class _Handler(BaseHTTPRequestHandler):
             body=_parse_body(self.headers.get("Content-Type", ""), raw),
         )
         plan = self.sim._record(run_id, rec)
+        if self.command == "GET" and path == "/databases":
+            self._send(
+                200,
+                {"content-type": "application/json"},
+                "json",
+                {
+                    "success": True,
+                    "data": {"databases": ["sim-db"], "details": [{"database": "sim-db", "type": "split"}]},
+                    "meta": {"request_id": "sim-layout-probe"},
+                },
+            )
+            return
         route = next((r for r in ROUTES if r[0] == self.command and r[1].fullmatch(path)), None)
         result = plan.result
 
