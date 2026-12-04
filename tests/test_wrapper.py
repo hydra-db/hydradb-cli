@@ -17,7 +17,7 @@ from hydra_db.errors.not_found_error import NotFoundError
 from hydra_db.types.handler_error_response import HandlerErrorResponse
 
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.hydra.client import _bool_str, _Connectors, _is_envelope, _unwrap
+from hydradb_cli.hydra.client import _bool_str, _Connectors, _is_envelope, _Resource, _split_body, _unwrap
 
 
 def _multipart_fields(request: httpx.Request) -> dict:
@@ -578,6 +578,151 @@ class TestRotateCredentialsSdkRename:
             assert "no known credential-rotation method" in str(e)
         else:
             raise AssertionError("expected AttributeError naming the tried spellings")
+
+    def test_sends_the_same_body_when_the_sdk_names_one_field(self):
+        """hydradb-sdk 2.1.8 takes ``refresh_token=`` in place of ``request=<dict>``.
+
+        The body must still be the whole credentials object, and a field the SDK
+        does not name must not be dropped (OSS-169).
+        """
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (cid, refresh_token, request_options)
+                return {}
+
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials(
+            "c1", credentials={"refresh_token": "r", "client_id": "i"}
+        )
+        cid, refresh_token, request_options = seen["called"]
+        assert (cid, refresh_token) == ("c1", "r")
+        assert request_options["additional_body_parameters"] == {"client_id": "i"}
+        assert request_options["max_retries"] == 0
+
+    def test_a_required_field_the_credentials_lack_is_omitted_not_invented(self):
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
+                return {}
+
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials={"access_token": "x"})
+        # ``...`` is the SDK's OMIT value: the field is left out of the body.
+        assert seen["called"] == (..., {"access_token": "x"})
+
+    def test_installed_sdk_sends_the_credentials_as_the_body(self):
+        captured = {}
+        w = _wrapper_with_response({}, captured=captured)
+        w.connectors.rotate_credentials("c1", credentials={"refresh_token": "r", "client_id": "i"})
+        assert json.loads(captured["request"].content) == {"refresh_token": "r", "client_id": "i"}
+
+
+class TestSdkRangeCompat:
+    """The CLI accepts ``hydradb-sdk>=2.1.7,<3`` (OSS-169), so the wrapper must
+    send the same request whichever 2.x release is installed."""
+
+    def test_split_body_keeps_a_field_the_sdk_names(self):
+        def ingest(*, database, app_knowledge=None, request_options=None):
+            pass
+
+        assert _split_body(ingest, {"app_knowledge": "[]"}) == ({"app_knowledge": "[]"}, {})
+
+    def test_split_body_moves_a_field_the_sdk_dropped_to_the_extra_body(self):
+        def ingest(*, database, context=None, request_options=None):  # 2.1.8 shape
+            pass
+
+        assert _split_body(ingest, {"app_knowledge": "[]"}) == ({}, {"app_knowledge": "[]"})
+
+    def test_split_body_passes_everything_to_a_kwargs_function(self):
+        def anything(**kwargs):
+            pass
+
+        assert _split_body(anything, {"app_knowledge": "[]"}) == ({"app_knowledge": "[]"}, {})
+
+    def test_app_knowledge_reaches_the_form_when_the_sdk_has_no_keyword(self):
+        """Drive the real multipart path with ``app_knowledge`` removed from the
+        keyword list, as in 2.1.8, whichever SDK release is installed."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        real = w._sdk.context.ingest
+
+        def ingest_without_app_knowledge(
+            *,
+            database,
+            collection=None,
+            type=None,
+            memories=None,
+            documents=None,
+            document_metadata=None,
+            upsert=None,
+            request_options=None,
+        ):
+            return real(
+                database=database,
+                collection=collection,
+                type=type,
+                memories=memories,
+                documents=documents,
+                document_metadata=document_metadata,
+                upsert=upsert,
+                request_options=request_options,
+            )
+
+        w._sdk = types.SimpleNamespace(context=types.SimpleNamespace(ingest=ingest_without_app_knowledge))
+        w.context.ingest(kind="knowledge", text="report", source_id="k1")
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item["id"] == "k1"
+
+    def test_a_2xx_body_the_response_model_rejects_is_returned_unwrapped(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body={"success": True, "data": {"database": "d"}, "meta": {}})
+
+        resp = _Resource(object())._invoke(strict)
+        assert _unwrap(resp) == {"database": "d"}
+
+    def test_a_2xx_bare_body_is_returned_as_is(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body={})
+
+        assert _unwrap(_Resource(object())._invoke(strict)) == {}
+
+    def test_a_parsing_error_on_an_error_status_still_raises(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=500, body={"error": "boom"})
+
+        with pytest.raises(HydraDBClientError) as e:
+            _Resource(object())._invoke(strict)
+        assert e.value.status_code == 500
+
+    def test_a_2xx_body_that_is_not_an_object_still_raises(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body="not json")
+
+        with pytest.raises(HydraDBClientError):
+            _Resource(object())._invoke(strict)
+
+    def test_the_sdk_dependency_is_a_range_not_an_exact_pin(self):
+        import pathlib
+        import re
+
+        text = (pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+        spec = re.search(r'"hydradb-sdk([^"]*)"', text).group(1)
+        assert "==" not in spec
+        assert spec.startswith(">=") and "<3" in spec
 
 
 class TestDeleteCollection:

@@ -6,6 +6,10 @@
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
 
+### Fixed
+
+- **Installing the CLI no longer downgrades or blocks your `hydradb-sdk` (OSS-169).** The CLI pinned one SDK version exactly (`==2.1.7`; 0.2.0 pinned `==2.1.2`). In an environment that already had a newer SDK, pip replaced it with the old one, and uv refused the install. The CLI now accepts `hydradb-sdk>=2.1.7,<3`. It works on 2.1.8: the wrapper still sends `app_knowledge` (2.1.8 has no keyword for it), sends the same credentials body to `connectors rotate-credentials` (2.1.8 renamed the keyword), and reads a 2xx answer that 2.1.8's stricter response models reject as plain JSON. CI also runs the tests on the floor, 2.1.7.
+
 ## 0.2.3 - 2026-11-28
 
 ### Added

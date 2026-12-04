@@ -3,7 +3,8 @@
 This is the firewall described in ``CONTRACT.md``: the SDK's method names are
 generated from OpenAPI summary text and can be renamed by a patch release, so
 every client wraps the SDK behind a hand-owned layer that exposes the *canonical*
-vocabulary (§1) and pins the SDK **exactly** (never a range).
+vocabulary (§1). The CLI accepts any ``hydradb-sdk`` 2.x from its tested floor
+up, so this layer also absorbs what a newer 2.x release renames or tightens.
 
 Responsibilities (CONTRACT §2):
   * own the ``hydradb-sdk`` dependency and construct ``HydraDB(token, base_url)``
@@ -16,8 +17,10 @@ Responsibilities (CONTRACT §2):
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -125,6 +128,37 @@ def _request_id_of(obj: Any) -> str | None:
     return rid if isinstance(rid, str) and rid else None
 
 
+def _raw_response(body: dict) -> Any:
+    """A parsed JSON body in the form :func:`_unwrap` and :func:`_request_id_of` read.
+
+    An envelope ``{data, success, meta}`` becomes an object with those three
+    attributes, as an SDK model has. Any other body stays the dict it is.
+    """
+    if "data" in body and ({"success", "meta"} & body.keys()):
+        return SimpleNamespace(data=body.get("data"), success=body.get("success"), meta=body.get("meta"))
+    return body
+
+
+def _split_body(fn: Callable[..., Any], body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split request body fields into SDK keywords and extra body fields.
+
+    A field that ``fn`` names as a parameter goes back as a keyword. A field it
+    does not name goes in the second dict, for ``request_options
+    ["additional_body_parameters"]``, so the same field reaches the API on every
+    2.x release. Example: 2.1.8 dropped the ``app_knowledge`` keyword from
+    ``context.ingest``, but the API still reads that form field.
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return dict(body), {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(body), {}
+    named = {k: v for k, v in body.items() if k in params}
+    extra = {k: v for k, v in body.items() if k not in params}
+    return named, extra
+
+
 def _bool_str(value: bool | None) -> str | None:
     """The SDK's multipart ``upsert`` field is a string; map bools to it."""
     if value is None:
@@ -152,17 +186,35 @@ class _Resource:
         clean = {k: v for k, v in kwargs.items() if v is not None}
         try:
             return fn(*args, **clean)
-        except (ApiError, ParsingError, httpx.HTTPError) as exc:
+        except ParsingError as exc:
+            # A 2xx JSON answer that the SDK's generated response model rejects.
+            # Newer 2.x releases made more response fields required; the CLI reads
+            # the answer as a plain dict and never needed them. Hand the parsed
+            # body on, so the caller unwraps it by shape as it does an SDK model.
+            status = exc.status_code or 0
+            if 200 <= status < 300 and isinstance(exc.body, dict):
+                return _raw_response(exc.body)
+            raise translate_sdk_error(exc) from exc
+        except (ApiError, httpx.HTTPError) as exc:
             raise translate_sdk_error(exc) from exc
 
-    def _invoke_write(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    def _invoke_write(
+        self, fn: Callable[..., Any], *args: Any, extra_body: dict[str, Any] | None = None, **kwargs: Any
+    ) -> Any:
         """:meth:`_invoke` for a write, sent once.
 
         The SDK retries a 5xx, 408, 409 or 429 up to twice. For a write, a 5xx
         leaves the outcome unknown: the first attempt may have been applied,
         so a retry can apply it again. The caller sees the error and decides.
+
+        ``extra_body`` holds body fields that this SDK release has no keyword
+        for (see :func:`_split_body`). The SDK adds them to the request body as
+        they are, for a JSON body and a multipart form alike.
         """
-        return self._invoke(fn, *args, request_options={"max_retries": 0}, **kwargs)
+        request_options: dict[str, Any] = {"max_retries": 0}
+        if extra_body:
+            request_options["additional_body_parameters"] = extra_body
+        return self._invoke(fn, *args, request_options=request_options, **kwargs)
 
 
 class _Databases(_Resource):
@@ -404,16 +456,20 @@ class _Context(_Resource):
         if acl is not None and app_knowledge is None:
             raise ValueError("acl can be sent only with knowledge text; set it later with update()")
 
+        fn = self._w._sdk.context.ingest
+        # 2.1.8 has no app_knowledge keyword; the API still reads the form field.
+        named, extra = _split_body(fn, {"app_knowledge": app_knowledge} if app_knowledge is not None else {})
         resp = self._invoke_write(
-            self._w._sdk.context.ingest,
+            fn,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
             type=kind,
             memories=memories,
-            app_knowledge=app_knowledge,
             documents=documents,
             document_metadata=document_metadata,
             upsert=_bool_str(upsert),
+            extra_body=extra,
+            **named,
         )
         return _unwrap(resp)
 
@@ -972,7 +1028,21 @@ class _Connectors(_Resource):
         for name in self._ROTATE_SDK_NAMES:
             fn = getattr(self._w._sdk.connectors, name, None)
             if fn is not None:
-                resp = self._invoke_write(fn, connector_id, request=credentials)
+                # The body is the credentials object on every release, but the
+                # keywords moved: up to 2.1.7 it is ``request=<dict>``, and 2.1.8
+                # names one field, ``refresh_token=``. Keep the body the same.
+                params = inspect.signature(fn).parameters
+                if "request" in params:
+                    named, extra = {"request": credentials}, {}
+                else:
+                    named, extra = _split_body(fn, credentials)
+                    # A required keyword the credentials do not hold goes as
+                    # ``...``, the SDK's "omitted" value, which it leaves out of
+                    # the body. The body then holds the credentials and nothing else.
+                    for name, p in params.items():
+                        if p.kind is p.KEYWORD_ONLY and p.default is p.empty and name not in named:
+                            named[name] = ...
+                resp = self._invoke_write(fn, connector_id, extra_body=extra, **named)
                 return _unwrap(resp)
         # A rename we have not seen. Say so plainly instead of failing with a
         # bare AttributeError from somewhere inside the generated client.
