@@ -139,6 +139,24 @@ class TestIngest:
         assert b'name="app_sources"' not in request.content
         assert b'name="documents"' not in request.content
 
+    def test_ingest_knowledge_text_is_a_knowledge_base_item(self):
+        """OSS-70: an app_knowledge item with no kind is chunked as its raw JSON
+        record, including the acl_* fields the server stamps on it. A
+        knowledge_base item is rendered from its fields, so the text goes in
+        app_fields.body_text and the chunk holds the title and the text only.
+        content.text stays, because inspect returns it as the stored text."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="Q4 pricing", title="Pricing", source_id="k1")
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item == {
+            "id": "k1",
+            "title": "Pricing",
+            "content": {"text": "Q4 pricing"},
+            "app_kind": "knowledge_base",
+            "app_fields": {"body_text": "Q4 pricing"},
+        }
+
     def test_ingest_knowledge_text_preserves_source_id_for_delete(self):
         """`--source-id foo` must survive ingest (app_knowledge `id`) so a later
         delete-by-id addresses the same source."""
