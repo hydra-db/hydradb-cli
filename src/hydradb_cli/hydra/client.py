@@ -356,7 +356,9 @@ class _Context(_Resource):
         There is no ``app_sources`` on the SDK path (that was the v1 field).
 
         Multi-file ingest is a caller-side loop over this method (see
-        ``ingest_many``); the SDK's ``documents`` takes exactly one file.
+        ``do_ingest_knowledge_files``); the SDK's ``documents`` takes exactly
+        one file. A file's ``document_metadata`` may carry an ``id``, which the
+        API keeps as the source id in place of its content hash.
 
         ``acl`` is the item's whole access list. Only an ``app_knowledge`` item
         carries one: a ``memories`` item has no ACL field, and a
@@ -380,7 +382,17 @@ class _Context(_Resource):
         elif kind == "knowledge" and documents is None and text is not None:
             # Text/structured knowledge -> app_knowledge so a client-supplied id
             # survives verbatim as the source_id (empty id -> server mints one).
-            item: dict[str, Any] = {"id": source_id or "", "content": {"text": text}}
+            # The server chunks an item with no kind as its whole JSON record,
+            # acl_* fields included. A knowledge_base item is rendered from its
+            # fields instead, so search returns the title and text (OSS-70).
+            # The renderer does not read content.text, but inspect returns it as
+            # the stored text, so the text goes in both places.
+            item: dict[str, Any] = {
+                "id": source_id or "",
+                "content": {"text": text},
+                "app_kind": "knowledge_base",
+                "app_fields": {"body_text": text},
+            }
             if title:
                 item["title"] = title
             # The API infers by default, so only a refusal needs sending.
@@ -404,34 +416,6 @@ class _Context(_Resource):
             upsert=_bool_str(upsert),
         )
         return _unwrap(resp)
-
-    def ingest_many(
-        self,
-        *,
-        kind: str,
-        documents: list[File],
-        upsert: bool | None = None,
-        document_metadata: str | None = None,
-        database: str | None = None,
-        collection: str | None = None,
-    ) -> dict:
-        """Ingest N files by looping :meth:`ingest` once per file and merging the
-        per-file results into one response — the SDK accepts a single file per
-        call, so files must never be silently dropped."""
-        merged: dict[str, Any] = {"success_count": 0, "failed_count": 0, "results": []}
-        for document in documents:
-            result = self.ingest(
-                kind=kind,
-                documents=document,
-                upsert=upsert,
-                document_metadata=document_metadata,
-                database=database,
-                collection=collection,
-            )
-            merged["success_count"] += result.get("success_count") or 0
-            merged["failed_count"] += result.get("failed_count") or 0
-            merged["results"].extend(result.get("results") or [])
-        return merged
 
     def update(
         self,

@@ -37,7 +37,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
 | Requirement | Details |
 |-------------|---------|
 | **Python**  | 3.10 or higher |
-| **pip**     | Latest recommended (`python -m pip install --upgrade pip`) |
+| **pipx** (recommended) | Optional. The curl installer uses it when it is on your `PATH` |
 | **HydraDB API Key** | Obtain from your HydraDB dashboard |
 | **Database** | Required for most API operations |
 | **Network access** | Must be able to reach `https://api.hydradb.com` (or your custom base URL) |
@@ -55,24 +55,86 @@ The CLI installs four runtime dependencies automatically: `typer`, `httpx`, `ric
 curl -fsSL https://cli.hydradb.com/install | bash
 ```
 
-This downloads the wheel for the latest [GitHub release](https://github.com/usecortex/hydradb-cli/releases) and installs it. The installer uses `pipx` when available, because it keeps CLI tools isolated. If `pipx` is not installed, it falls back to `pip install --user`. Runtime dependencies still resolve from PyPI as usual.
+This downloads the wheel for the latest [GitHub release](https://github.com/hydra-db/hydradb-cli/releases) and installs it. Runtime dependencies still resolve from PyPI. The installer needs Python 3.10 or higher.
 
-Install a specific version:
+Run the installer as your user. Do not use `sudo`: the installer stops when it runs as root. To install for root on purpose (for example, in a container or a CI job), set the variable for `bash`, not for `curl`:
 
 ```bash
-HYDRADB_CLI_VERSION=0.2.1 curl -fsSL https://cli.hydradb.com/install | bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash
+```
+
+In a Dockerfile, set the variable with `ENV`. Also add the bin directory to `PATH`, because a `RUN` line does not read `~/.bashrc`:
+
+```dockerfile
+ENV HYDRADB_CLI_ALLOW_ROOT=1
+RUN bash -o pipefail -c 'curl -fsSL https://cli.hydradb.com/install | bash'
+ENV PATH="/root/.local/bin:$PATH"
+```
+
+The installer uses the first method that works:
+
+1. `pipx`, if `pipx` is on your `PATH`.
+2. A private virtual environment in `~/.local/share/hydradb-cli/venv` (`$XDG_DATA_HOME/hydradb-cli/venv` if you set `XDG_DATA_HOME`), with a link to `hydradb` in `~/.local/bin`. Python must have the `venv` module and either `ensurepip` or pip 22.3 or higher.
+3. `pip install --user`, only if your Python allows it. Debian 12, Ubuntu 24.04 and Homebrew mark their Python as "externally managed" (PEP 668), so pip refuses `--user` there.
+4. If no method works, the installer stops and tells you what to install.
+
+On a stock Ubuntu 24.04 or Debian 12 desktop, Python has no pip and no `ensurepip`, so the installer stops. Install one of these packages first, then run the installer again:
+
+```bash
+sudo apt install python3-venv   # the smaller package
+# or
+sudo apt install pipx
+```
+
+When you run the installer again, it upgrades the existing install with the same method. If `~/.local/bin/hydradb` exists and the installer did not make it, the installer does not change it. Remove that file, or set `HYDRADB_CLI_FORCE=1` to replace it. If that file is an older `hydradb-cli` that `pip install --user` made, the installer shows the command that removes it.
+
+At the end, the installer runs the new `hydradb --version`. If the version is not the one it installed, it stops with an error.
+
+#### macOS
+
+The `python3` from Apple is Python 3.9, which is too old. Install a newer Python (or pipx) with [Homebrew](https://brew.sh), then run the installer:
+
+```bash
+brew install python@3.12   # or: brew install pipx
+curl -fsSL https://cli.hydradb.com/install | bash
+```
+
+zsh is the default shell on macOS, and `~/.local/bin` is not on your `PATH`. Add it:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+#### Linux `PATH`
+
+If your shell cannot find `hydradb`, add `~/.local/bin` to your `PATH` (bash):
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
+
+On Debian and Ubuntu, `~/.profile` adds `~/.local/bin` when it exists, so a new login shell also finds `hydradb`. If the installer names a different directory (the pipx or pip `--user` bin directory), use that directory instead.
+
+#### Install a specific version
+
+Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.2.0` or `v0.2.0`):
+
+```bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.2.0 bash
 ```
 
 Force reinstall:
 
 ```bash
-HYDRADB_CLI_FORCE=1 curl -fsSL https://cli.hydradb.com/install | bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_FORCE=1 bash
 ```
 
 ### From a GitHub release
 
 ```bash
-pip install https://github.com/usecortex/hydradb-cli/releases/download/v0.2.1/hydradb_cli-0.2.1-py3-none-any.whl
+pipx install https://github.com/hydra-db/hydradb-cli/releases/download/v0.2.0/hydradb_cli-0.2.0-py3-none-any.whl
 ```
 
 > **Note:** PyPI releases are paused. `pip install hydradb-cli` still resolves the older `0.1.0`, so use
@@ -81,7 +143,7 @@ pip install https://github.com/usecortex/hydradb-cli/releases/download/v0.2.1/hy
 ### From source
 
 ```bash
-git clone https://github.com/usecortex/hydradb-cli.git
+git clone https://github.com/hydra-db/hydradb-cli.git
 cd hydradb-cli
 pip install .
 ```
@@ -96,10 +158,34 @@ pip install -e ".[dev]"
 
 ```bash
 hydradb --version
-# hydradb-cli 0.2.1
+# /// hydradb-cli 0.2.0
 ```
 
-If `hydradb` is not found, make sure your virtual environment is activated or that your Python scripts directory is on your `PATH`.
+If your shell cannot find `hydradb`, see [Linux `PATH`](#linux-path) or [macOS](#macos).
+
+### Uninstall
+
+Use the command for the method that the installer used. The installer prints the method in the line `Installed successfully with <method>`. These commands remove only what the installer made.
+
+```bash
+# pipx
+pipx uninstall hydradb-cli
+
+# venv: remove the link and the venv only if the installer made them
+d="${XDG_DATA_HOME:-$HOME/.local/share}/hydradb-cli"
+[ "$(readlink ~/.local/bin/hydradb)" = "$d/venv/bin/hydradb" ] && rm ~/.local/bin/hydradb
+[ -f "$d/venv/.installed-by-hydradb-cli-installer" ] && rm -rf -- "$d/venv"
+rmdir -- "$d" 2>/dev/null   # only when it is empty
+
+# pip-user: use the same Python as the installer (the "Using Python X.Y.Z" line)
+python3 -m pip uninstall hydradb-cli
+```
+
+The venv lines use `XDG_DATA_HOME` when you set it. They delete the venv only when the installer's marker file is in it, and they keep other files in the `hydradb-cli` directory. pipx and pip-user do not use that directory. If you set `HYDRADB_CLI_BIN_DIR`, use that directory in place of `~/.local/bin` in the `readlink` and `rm` lines. For pip-user, if the installer used Python 3.12 and `python3` is another version, run `python3.12 -m pip uninstall hydradb-cli`.
+
+Optional: pip keeps a download cache in `~/.cache/pip` (`~/Library/Caches/pip` on macOS), and pipx keeps shared files in its shared directory (`pipx environment` shows it as `PIPX_SHARED_LIBS`). Other tools use them too, so the uninstall does not remove them.
+
+The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not remove it. Run `hydradb logout` before you uninstall, or remove `~/.hydradb/` yourself.
 
 ---
 
@@ -292,6 +378,7 @@ file arguments are always knowledge sources.
 | `--infer` / `--no-infer` | Extract insights and build the knowledge graph (default on) |
 | `--markdown` | Treat text as markdown (memory only) |
 | `--upsert` / `--no-upsert` | Update existing items with the same `source_id` (default on) |
+| `--root` | Files only. Directory that file paths are taken relative to (default: the current directory) |
 | `--acl` | Principal allowed to see the item, repeatable. Knowledge text only. Omit to leave the item unrestricted |
 
 ```bash
@@ -305,6 +392,19 @@ echo "piped note" | hydradb ingest
 
 `--text`, `--title`, `--source-id`, `--user-name`, `--markdown` and `--no-infer` do not
 apply to file ingest and are rejected rather than silently ignored.
+
+A file's id comes from its path relative to `--root`, not from its content. Ingest an
+edited `docs/notes.md` again and it replaces the earlier version (with `--no-upsert` the
+API refuses it). The relative path is stored as the item's `additional_metadata.path`.
+The id does not include the root, so the same checkout gets the same ids on a laptop and
+in CI. Two projects that share a collection should use different collections (or one
+`--root` above both), or a `README.md` from one replaces the other's.
+The output has one row per file: its path, its id, and whether it is `new` or `updated`.
+A file that cannot be read is skipped with a reason, and the other files are still
+uploaded. The command exits 1 when any file was skipped or failed.
+
+The content type is guessed from the extension. A file with no known extension
+(`Dockerfile`, `LICENSE`) is sent as `text/plain` when it is UTF-8 text.
 
 The API takes an access list at ingest only for knowledge text. `--acl` with a memory or a
 file is rejected: ingest it, then set its access list with `hydradb update <id> --acl ...`.

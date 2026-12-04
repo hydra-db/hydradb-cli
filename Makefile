@@ -28,6 +28,10 @@ test: ## Run the test suite
 	@test -d "$(VENV)" || { echo "No venv found. Run 'make bootstrap' first."; exit 1; }
 	$(VENV)/bin/pytest -q
 
+.PHONY: test-install
+test-install: ## Run install.sh in clean containers (needs Docker and network)
+	tests/install/run.sh
+
 .PHONY: e2e
 e2e: ## Run the live e2e tier (needs HYDRADB_E2E_BASE_URL and HYDRADB_E2E_API_KEY)
 	HYDRADB_E2E=1 $(PYTEST) -m live tests/e2e/live -v -rxXs -p no:cacheprovider
