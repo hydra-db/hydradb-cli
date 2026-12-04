@@ -558,22 +558,26 @@ def _upload_batch(
 ) -> None:
     """Send ``batch`` as one request and write each file's outcome into its row.
 
-    A file that cannot be opened is skipped and the rest are sent. When the API
-    refuses the whole request with a 4xx, nothing was stored, so each file is
-    sent again on its own to find the one it refused. After a 5xx the outcome
-    is unknown, so nothing is sent again and each file of the batch fails.
+    A file that cannot be read is skipped and the rest are sent. The files of a
+    batch of more than one are read before the request (at most
+    ``_BATCH_MAX_BYTES``), so a read error belongs to one file only. A file sent
+    alone is streamed, as it may be large. When the API refuses the whole
+    request with a 4xx, nothing was stored, so each file is sent again on its
+    own to find the one it refused. After a 5xx the outcome is unknown, so
+    nothing is sent again and each file of the batch fails.
     """
     with ExitStack() as stack:
         sent: list[tuple[dict[str, Any], Path, str]] = []
         documents = []
         for row, p, key in batch:
             try:
-                fh = stack.enter_context(p.open("rb"))
+                content: Any = p.read_bytes() if len(batch) > 1 else stack.enter_context(p.open("rb"))
+                content_type = guess_content_type(p)
             except OSError as e:
                 row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
                 continue
             sent.append((row, p, key))
-            documents.append((row["file"], fh, guess_content_type(p)))
+            documents.append((row["file"], content, content_type))
         if not sent:
             return
         try:
@@ -609,14 +613,41 @@ def _upload_batch(
                 row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
             return
 
+    if not (isinstance(result, dict) and isinstance(result.get("results"), list)):
+        # A 2xx answer with no per-file results: the API took the request and
+        # names no file it refused, as a one-file upload was read before.
+        for row, _, _ in sent:
+            row.setdefault("status", "queued")
+        return
+    for row, item in zip(sent, _match_results(result, [row["id"] for row, _, _ in sent]), strict=True):
+        if item is None:
+            # The answer does not say what became of this file: do not call it stored.
+            row[0].update(status="failed", error="the API's answer has no result for this file", error_code=None)
+            continue
+        row[0].update({k: v for k, v in item.items() if k not in row[0] or v is not None})
+        row[0].setdefault("status", "queued")
+
+
+def _match_results(result: Any, ids: list[str]) -> list[dict[str, Any] | None]:
+    """The API's result item for each sent file id, in the order of ``ids``.
+
+    A result is matched by its ``id`` (the CLI sends each file's id), and each
+    result is used once. When the results left over are exactly as many as the
+    files left over, those are matched by position. Any other file gets None.
+    """
     items = [i for i in (result.get("results") or []) if isinstance(i, dict)] if isinstance(result, dict) else []
-    by_id = {i["id"]: i for i in items if i.get("id")}
-    for pos, (row, _, _) in enumerate(sent):
-        item = by_id.get(row["id"])
-        if item is None and len(items) == len(sent):
-            item = items[pos]
-        row.update({k: v for k, v in (item or {}).items() if k not in row or v is not None})
-        row.setdefault("status", "queued")
+    unused = list(items)
+    out: list[dict[str, Any] | None] = []
+    for sid in ids:
+        item = next((i for i in unused if i.get("id") == sid), None)
+        if item is not None:
+            unused.remove(item)
+        out.append(item)
+    missing = [n for n, item in enumerate(out) if item is None]
+    if len(missing) == len(unused):
+        for n, item in zip(missing, unused, strict=True):
+            out[n] = item
+    return out
 
 
 def do_ingest_knowledge_files(

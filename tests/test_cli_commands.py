@@ -240,7 +240,7 @@ class TestIngest:
         f2 = tmp_path / "b.txt"
         f1.write_text("aaa")
         f2.write_text("bbb")
-        w = _wrapper(**{"context.ingest": {"success_count": 1, "failed_count": 0, "results": []}})
+        w = _file_wrapper()
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", str(f1), str(f2)])
         assert result.exit_code == 0, result.output
@@ -738,28 +738,97 @@ class TestFileIngest:
         assert rows["n02.txt"]["status"] == "failed" and "400" in rows["n02.txt"]["error"]
         assert [rows[n]["status"] for n in ("n00.txt", "n01.txt", "n03.txt")] == ["queued"] * 3
 
-    def test_a_file_that_cannot_be_opened_at_send_time_is_skipped_and_the_rest_sent(self, tmp_path, monkeypatch):
+    def test_a_read_error_at_send_time_skips_only_that_file(self, tmp_path, monkeypatch):
         names = self._many(tmp_path, monkeypatch, 3)
         _auth()
-        real_open = Path.open
-        opened = {"n": 0}
+        real_read_bytes = Path.read_bytes
 
-        def flaky_open(self, *a, **k):
-            # _skip_reason opens each file once; fail n01.txt's second open, at send time.
+        def read_bytes(self):
             if self.name == "n01.txt":
-                opened["n"] += 1
-                if opened["n"] > 1 and "b" in (a[0] if a else k.get("mode", "r")):
-                    raise PermissionError(13, "Permission denied")
-            return real_open(self, *a, **k)
+                raise OSError(5, "Input/output error")
+            return real_read_bytes(self)
 
-        monkeypatch.setattr(Path, "open", flaky_open)
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
         w = _file_wrapper()
         with _patch_wrapper(w):
             result = runner.invoke(app, ["-o", "json", "ingest", *names])
         assert result.exit_code == 1
         assert list(_sent(w)) == ["n00.txt", "n02.txt"]
         rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
-        assert rows["n01.txt"]["status"] == "skipped" and "Permission denied" in rows["n01.txt"]["error"]
+        assert rows["n01.txt"]["status"] == "skipped" and "Input/output error" in rows["n01.txt"]["error"]
+        assert rows["n00.txt"]["status"] == rows["n02.txt"]["status"] == "queued"
+
+    def test_a_content_type_probe_error_skips_only_that_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands import _impl
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "notes.txt").write_text("notes")
+        (tmp_path / "Dockerfile").write_text("FROM x")
+        real = _impl._looks_like_utf8_text
+
+        def probe(path):
+            if path.name == "Dockerfile":
+                raise OSError(5, "Input/output error")
+            return real(path)
+
+        monkeypatch.setattr(_impl, "_looks_like_utf8_text", probe)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "notes.txt", "Dockerfile"])
+        assert result.exit_code == 1, result.output
+        assert list(_sent(w)) == ["notes.txt"]
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["Dockerfile"]["status"] == "skipped" and "Input/output error" in rows["Dockerfile"]["error"]
+
+    def test_a_result_is_used_once_and_an_unmatched_file_fails(self, tmp_path, monkeypatch):
+        """Reordered results with an id-less failure must not hand one result to two files."""
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {
+            "results": [
+                {"id": file_source_id("n01.txt"), "status": "queued"},
+                {"id": None, "status": "failed", "error": "bad format"},
+            ]
+        }
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "queued"
+        # The one result left over goes to the one file left over.
+        assert rows["n00.txt"]["status"] == "failed" and rows["n00.txt"]["error"] == "bad format"
+
+    def test_fewer_results_than_files_fails_the_files_without_one(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {"results": [{"id": file_source_id("n02.txt"), "status": "queued"}, {}]}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n02.txt"]["status"] == "queued"
+        assert {rows["n00.txt"]["status"], rows["n01.txt"]["status"]} == {"failed"}
+        assert "no result for this file" in rows["n00.txt"]["error"]
+
+    def test_an_answer_without_results_reads_as_queued(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 0, result.output
+        assert {r["status"] for r in json.loads(result.stdout)["results"]} == {"queued"}
 
     def test_root_without_files_is_refused(self):
         _auth()
