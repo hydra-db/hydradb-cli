@@ -157,6 +157,25 @@ class Simulator:
             return self._plans.get(run_id, Plan())
 
 
+def _per_file_ingest_answer(fixture: dict[str, Any], document_metadata: str) -> dict[str, Any]:
+    """The recorded ingest answer with one result per uploaded file, as the API gives.
+
+    The recording holds one item. A file upload carries one ``document_metadata``
+    item per file, each with the id the CLI chose, so the answer repeats the
+    recorded result once per file under that id.
+    """
+    try:
+        items = json.loads(document_metadata)
+    except (TypeError, ValueError):
+        return fixture
+    body = json.loads(json.dumps(fixture["body"]))
+    data = body.get("data") or {}
+    template = (data.get("results") or [{}])[0]
+    data["results"] = [{**template, "id": item.get("id")} for item in items if isinstance(item, dict)]
+    data["success_count"] = len(data["results"])
+    return {**fixture, "body": body}
+
+
 class _Handler(BaseHTTPRequestHandler):
     sim: Simulator
 
@@ -225,6 +244,8 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "list.ok" and isinstance(rec.body, dict) and rec.body.get("type") == "memory":
             name = "list.memory"
         fixture = FIXTURES[name]
+        if name == "ingest.ok" and isinstance(rec.body, dict) and "document_metadata" in rec.body:
+            fixture = _per_file_ingest_answer(fixture, rec.body["document_metadata"])
         try:
             self._send(fixture["status"], fixture["headers"], fixture["kind"], fixture["body"])
         except (BrokenPipeError, ConnectionResetError):

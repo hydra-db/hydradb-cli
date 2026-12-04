@@ -6,6 +6,10 @@
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
 
+### Fixed
+
+- **File ingest sends several files in one request (OSS-162).** `hydradb ingest <files>` sent one request per file and waited for each, so 30 small files took about 16 s. It now sends up to 20 files and 10 MiB in one request; a larger file goes alone. Each file still gets its own row, id and result. When the API refuses a whole request with a 4xx, nothing was stored, so the CLI sends each file of that request again on its own to find the one it refused. After a 5xx, the outcome is unknown, so the files of that request are reported as failed and are not sent again. 401, 403, 429 and network errors still stop the command.
+
 ## 0.2.3 - 2026-11-28
 
 ### Added

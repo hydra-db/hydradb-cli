@@ -240,11 +240,13 @@ class TestIngest:
         f2 = tmp_path / "b.txt"
         f1.write_text("aaa")
         f2.write_text("bbb")
-        w = _wrapper(**{"context.ingest": {"success_count": 1, "failed_count": 0, "results": []}})
+        w = _file_wrapper()
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", str(f1), str(f2)])
         assert result.exit_code == 0, result.output
-        assert w.context.ingest.call_count == 2
+        # OSS-162: both files go in one request.
+        assert w.context.ingest.call_count == 1
+        assert [d[0] for d in _documents(w.context.ingest.call_args.kwargs)] == ["a.txt", "b.txt"]
 
     def test_ingest_empty_text_fails(self):
         _auth()
@@ -327,34 +329,54 @@ class TestIngest:
 
 
 def _file_wrapper(results=None, existing=(), side_effect=None):
-    """A wrapper whose single-file ingest answers like the API: one result per call.
+    """A wrapper whose file ingest answers like the API: one result per file sent.
 
     ``results`` maps a file label to the result item the API returns for it
-    (default: queued). ``existing`` are the ids ``context.list`` reports as stored.
+    (default: queued). ``side_effect`` maps a label to an error that refuses the
+    whole request that carries it. ``existing`` are the ids ``context.list``
+    reports as stored.
     """
     w = MagicMock()
     w.context.list.return_value = {"sources": [{"id": i} for i in existing]}
 
     def ingest(**kw):
-        name = kw["documents"][0]
-        sid = json.loads(kw["document_metadata"])[0]["id"]
-        if side_effect and name in side_effect:
-            raise side_effect[name]
-        item = {"id": sid, "filename": name.rsplit("/", 1)[-1], "status": "queued", "error": None, "error_code": None}
-        item.update((results or {}).get(name, {}))
-        failed = item["status"] == "failed"
-        return {"success_count": 0 if failed else 1, "failed_count": 1 if failed else 0, "results": [item]}
+        docs = _documents(kw)
+        metas = json.loads(kw["document_metadata"])
+        assert len(metas) == len(docs)
+        for name, _fh, _ctype in docs:
+            if side_effect and name in side_effect:
+                raise side_effect[name]
+        items = []
+        for (name, _fh, _ctype), meta in zip(docs, metas, strict=True):
+            item = {
+                "id": meta["id"],
+                "filename": name.rsplit("/", 1)[-1],
+                "status": "queued",
+                "error": None,
+                "error_code": None,
+            }
+            item.update((results or {}).get(name, {}))
+            items.append(item)
+        failed = sum(1 for i in items if i["status"] == "failed")
+        return {"success_count": len(items) - failed, "failed_count": failed, "results": items}
 
     w.context.ingest.side_effect = ingest
     return w
+
+
+def _documents(kw: dict) -> list[tuple]:
+    """The files of one ingest call, as a list whether one file or several were sent."""
+    docs = kw["documents"]
+    return [docs] if isinstance(docs, tuple) else list(docs)
 
 
 def _sent(w) -> dict[str, dict]:
     """Per uploaded file label: the content type and the document_metadata item sent."""
     out = {}
     for call in w.context.ingest.call_args_list:
-        name, _fh, ctype = call.kwargs["documents"]
-        out[name] = {"content_type": ctype, "meta": json.loads(call.kwargs["document_metadata"])[0]}
+        metas = json.loads(call.kwargs["document_metadata"])
+        for (name, _fh, ctype), meta in zip(_documents(call.kwargs), metas, strict=True):
+            out[name] = {"content_type": ctype, "meta": meta}
     return out
 
 
@@ -503,7 +525,7 @@ class TestFileIngest:
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", "blob", "docs/README.md"], env=_WIDE)
         assert result.exit_code == 1
-        assert w.context.ingest.call_count == 2
+        assert w.context.ingest.call_count == 1
         blob_line = next(line for line in _lines(result) if "blob" in line)
         assert "errored" in blob_line and "isn't supported" in blob_line
         # The refused file was not stored, so no id is offered for it.
@@ -522,6 +544,8 @@ class TestFileIngest:
         rows = json.loads(result.stdout)["results"]
         assert rows[0]["status"] == "failed" and "413" in rows[0]["error"]
         assert rows[1]["status"] == "queued"
+        # The refused batch is sent again one file at a time to find the bad file.
+        assert w.context.ingest.call_count == 3
 
     def test_an_auth_error_stops_the_batch(self, tmp_path, monkeypatch):
         from hydradb_cli.hydra import HydraDBClientError
@@ -631,6 +655,180 @@ class TestFileIngest:
         f = tmp_path / "noext"
         f.write_bytes(b"a" * (_SNIFF_BYTES - len(tail)) + tail + b"more")
         assert _looks_like_utf8_text(f) is is_text
+
+    # ── OSS-162: several files to a request ──────────────────────────────────
+
+    def _many(self, tmp_path, monkeypatch, n):
+        monkeypatch.chdir(tmp_path)
+        names = [f"n{i:02d}.txt" for i in range(n)]
+        for name in names:
+            (tmp_path / name).write_text(f"note {name}")
+        return names
+
+    def test_files_are_sent_in_batches_of_at_most_20(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 45)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 0, result.output
+        sizes = [len(_documents(c.kwargs)) for c in w.context.ingest.call_args_list]
+        assert sizes == [20, 20, 5]
+        rows = json.loads(result.stdout)["results"]
+        assert [r["file"] for r in rows] == names
+        assert all(r["status"] == "queued" and r["id"] for r in rows)
+
+    def test_a_batch_stays_under_the_byte_cap(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands import _impl
+
+        monkeypatch.setattr(_impl, "_BATCH_MAX_BYTES", 25)
+        names = self._many(tmp_path, monkeypatch, 4)  # 12 bytes each
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            assert runner.invoke(app, ["ingest", *names]).exit_code == 0
+        assert [len(_documents(c.kwargs)) for c in w.context.ingest.call_args_list] == [2, 2]
+
+    def test_results_are_matched_by_id_not_position(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        w = _file_wrapper(results={"n01.txt": {"status": "failed", "error": "bad format"}})
+        inner = w.context.ingest.side_effect
+
+        def reversed_results(**kw):
+            out = inner(**kw)
+            out["results"] = list(reversed(out["results"]))
+            return out
+
+        w.context.ingest.side_effect = reversed_results
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "failed" and rows["n01.txt"]["error"] == "bad format"
+        assert rows["n00.txt"]["status"] == rows["n02.txt"]["status"] == "queued"
+
+    def test_a_5xx_fails_its_batch_without_a_resend_and_the_next_batch_goes_on(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        names = self._many(tmp_path, monkeypatch, 25)
+        _auth()
+        w = _file_wrapper(side_effect={"n03.txt": HydraDBClientError(502, "bad gateway")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        # The first batch may have been stored: it is not sent again.
+        assert w.context.ingest.call_count == 2
+        rows = json.loads(result.stdout)["results"]
+        assert all(r["status"] == "failed" and "502" in r["error"] and r["id"] is None for r in rows[:20])
+        assert all(r["status"] == "queued" for r in rows[20:])
+        assert "20 failed of 25 file(s)" in result.stderr
+
+    def test_a_4xx_batch_is_resent_one_file_at_a_time(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        names = self._many(tmp_path, monkeypatch, 4)
+        _auth()
+        w = _file_wrapper(side_effect={"n02.txt": HydraDBClientError(400, "bad file")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        assert w.context.ingest.call_count == 1 + 4
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n02.txt"]["status"] == "failed" and "400" in rows["n02.txt"]["error"]
+        assert [rows[n]["status"] for n in ("n00.txt", "n01.txt", "n03.txt")] == ["queued"] * 3
+
+    def test_a_read_error_at_send_time_skips_only_that_file(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        real_read_bytes = Path.read_bytes
+
+        def read_bytes(self):
+            if self.name == "n01.txt":
+                raise OSError(5, "Input/output error")
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        assert list(_sent(w)) == ["n00.txt", "n02.txt"]
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "skipped" and "Input/output error" in rows["n01.txt"]["error"]
+        assert rows["n00.txt"]["status"] == rows["n02.txt"]["status"] == "queued"
+
+    def test_a_content_type_probe_error_skips_only_that_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands import _impl
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "notes.txt").write_text("notes")
+        (tmp_path / "Dockerfile").write_text("FROM x")
+        real = _impl._looks_like_utf8_text
+
+        def probe(path):
+            if path.name == "Dockerfile":
+                raise OSError(5, "Input/output error")
+            return real(path)
+
+        monkeypatch.setattr(_impl, "_looks_like_utf8_text", probe)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "notes.txt", "Dockerfile"])
+        assert result.exit_code == 1, result.output
+        assert list(_sent(w)) == ["notes.txt"]
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["Dockerfile"]["status"] == "skipped" and "Input/output error" in rows["Dockerfile"]["error"]
+
+    def test_a_result_is_used_once_and_an_unmatched_file_fails(self, tmp_path, monkeypatch):
+        """Reordered results with an id-less failure must not hand one result to two files."""
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {
+            "results": [
+                {"id": file_source_id("n01.txt"), "status": "queued"},
+                {"id": None, "status": "failed", "error": "bad format"},
+            ]
+        }
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "queued"
+        # The one result left over goes to the one file left over.
+        assert rows["n00.txt"]["status"] == "failed" and rows["n00.txt"]["error"] == "bad format"
+
+    def test_fewer_results_than_files_fails_the_files_without_one(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {"results": [{"id": file_source_id("n02.txt"), "status": "queued"}, {}]}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n02.txt"]["status"] == "queued"
+        assert {rows["n00.txt"]["status"], rows["n01.txt"]["status"]} == {"failed"}
+        assert "no result for this file" in rows["n00.txt"]["error"]
+
+    def test_an_answer_without_results_reads_as_queued(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 0, result.output
+        assert {r["status"] for r in json.loads(result.stdout)["results"]} == {"queued"}
 
     def test_root_without_files_is_refused(self):
         _auth()
