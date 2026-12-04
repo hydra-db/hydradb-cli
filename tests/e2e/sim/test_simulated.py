@@ -390,7 +390,15 @@ def test_knowledge_text_ingest_sends_accepted_keys(ok):
     (req,) = _ingest_requests(requests)
     _check_ingest(req)
     (item,) = json.loads(req.body["app_knowledge"])
-    assert item == {"id": "k1", "title": "Ledger", "content": {"text": "ledger text"}}
+    # A knowledge_base item, not a bare content.text one: the server chunks a
+    # kindless item as its raw JSON record, acl_* fields and all (OSS-70).
+    assert item == {
+        "id": "k1",
+        "title": "Ledger",
+        "content": {"text": "ledger text"},
+        "app_kind": "knowledge_base",
+        "app_fields": {"body_text": "ledger text"},
+    }
 
 
 @pytest.mark.parametrize("flag", ["--no-upsert", "--user-name=grace", "--markdown", "--no-infer"])

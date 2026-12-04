@@ -10,7 +10,10 @@ to the SDK directly.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import mimetypes
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +30,7 @@ from rich.text import Text
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.output import err_console, make_kv_table, make_table, print_error, print_result, spinner
 from hydradb_cli.utils.common import (
+    _extract_error_message,
     get_wrapper,
     handle_api_error,
     handle_network_error,
@@ -388,69 +392,252 @@ def _status_style(label: str) -> str:
     return "white"
 
 
+# How much of a file is read to decide whether it is UTF-8 text.
+_SNIFF_BYTES = 8192
+# The API caps a file's additional_metadata at 1 KiB of compact JSON.
+_MAX_PATH_METADATA_BYTES = 900
+
+
+def _looks_like_utf8_text(path: Path) -> bool:
+    """True when the start of ``path`` decodes as UTF-8 and has no NUL byte."""
+    with path.open("rb") as fh:
+        head = fh.read(_SNIFF_BYTES)
+    if b"\x00" in head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # A multi-byte character cut at the end of the sample is still text.
+        # Only "unexpected end of data" is a cut; an invalid byte is binary.
+        return len(head) == _SNIFF_BYTES and e.reason == "unexpected end of data"
+    return True
+
+
+def guess_content_type(path: Path) -> str:
+    """The part Content-Type for a file upload.
+
+    The extension decides first. A file without a known extension (Dockerfile,
+    LICENSE, Makefile) is sent as ``text/plain`` when it is UTF-8 text: the API
+    reads the part's Content-Type when the name has no extension, and refused
+    these as ``application/octet-stream`` before.
+    """
+    guessed, _ = mimetypes.guess_type(path.name)
+    if guessed:
+        return guessed
+    return "text/plain" if _looks_like_utf8_text(path) else "application/octet-stream"
+
+
+def file_identity(path: Path, root: Path) -> tuple[str, str]:
+    """``(label, key)`` for a file: what the user sees, and what its id is made from.
+
+    Inside ``root`` both are the POSIX path relative to it, so ``docs/a.md`` and
+    ``blog/a.md`` stay apart and the same file keeps the same id from run to run.
+    Outside ``root`` the label is the file name (an absolute path would send the
+    local directory layout to the server) and the key is the absolute path.
+
+    The folder part of the path is resolved (so ``link/../notes.md`` names the
+    file the OS will open), but the file name itself is not: ``current.md``
+    keeps its id when the symlink is pointed at a new target, so a re-ingest
+    replaces the earlier upload.
+
+    The id covers the path inside the root, not the root itself, so the same
+    checkout gets the same ids on a laptop and in CI. Two projects that share a
+    collection therefore need different collections, or a common ``--root``.
+    """
+    plain = path.parent.resolve() / path.name
+    try:
+        rel = plain.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name, plain.as_posix()
+    return rel, rel
+
+
+def file_source_id(key: str) -> str:
+    """A stable source id for a file, made from its path and not its content.
+
+    The server's own id for an upload is a hash of the content, so an edited
+    file got a new id and the old copy stayed searchable. A path-based id makes a
+    re-ingest replace the earlier version (``--upsert``, the default) or be
+    refused (``--no-upsert``).
+    """
+    return hashlib.sha256(f"hydradb-cli:file:{key}".encode()).hexdigest()[:32]
+
+
+def _skip_reason(path: Path) -> str | None:
+    """Why ``path`` cannot be uploaded, or None when it can."""
+    try:
+        if not path.exists():
+            return "file not found"
+        if path.is_dir():
+            return "is a directory"
+        if not path.is_file():
+            return "not a regular file"
+        if path.stat().st_size == 0:
+            return "file is empty"
+        with path.open("rb"):
+            pass
+    except OSError as e:
+        return f"cannot read: {e.strerror or e}"
+    return None
+
+
+def _existing_ids(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> set[str] | None:
+    """The ids from ``ids`` that are already stored, or None when that cannot be told.
+
+    Only used to label each file "new" or "updated", so a failed lookup does not
+    stop the upload.
+    """
+    found: set[str] = set()
+    try:
+        for i in range(0, len(ids), 100):
+            batch = ids[i : i + 100]
+            listed = wrapper.context.list(
+                kind="knowledge", ids=batch, page_size=100, database=database, collection=collection
+            )
+            for row in (listed.get("sources") or []) if isinstance(listed, dict) else []:
+                if isinstance(row, dict) and row.get("id") in batch:
+                    found.add(row["id"])
+    except (HydraDBClientError, httpx.RequestError):
+        return None
+    return found
+
+
+def _api_error_message(e: HydraDBClientError) -> str:
+    return f"HTTP {e.status_code}: {_extract_error_message(e.detail)}"
+
+
+# Errors that would fail every file the same way: stop instead of repeating them.
+_FATAL_UPLOAD_STATUSES = {0, 401, 403, 429}
+
+
 def do_ingest_knowledge_files(
     files: list[str],
     *,
     upsert: bool = False,
+    root: str | None = None,
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
+    """Upload each file as a knowledge source, one request per file.
+
+    A file that cannot be read is skipped with a reason, and a file the API
+    refuses is reported, while the rest of the batch goes on. The exit code is 1
+    when any file was skipped or failed.
+    """
     if not files:
         print_error("At least one file path is required.")
+    root_path = Path(root) if root else Path.cwd()
+    if not root_path.is_dir():
+        print_error(f"--root is not a directory: {root}")
 
-    documents = []
-    opened = []
-    try:
-        for fp in files:
-            p = Path(fp)
-            if not p.exists() or not p.is_file():
-                print_error(f"File not found: {fp}")
-            if p.stat().st_size == 0:
-                print_error(f"File is empty: {fp}")
-            fh = p.open("rb")
-            opened.append(fh)
-            documents.append((p.name, fh, None))
+    rows: list[dict[str, Any]] = []
+    planned: list[tuple[dict[str, Any], Path, str]] = []
+    seen: set[str] = set()
+    for fp in files:
+        p = Path(fp)
+        reason = _skip_reason(p)
+        if reason is None:
+            label, key = file_identity(p, root_path)
+            sid = file_source_id(key)
+            if sid in seen:
+                reason = "listed more than once"
+        if reason is not None:
+            rows.append({"file": fp, "id": None, "status": "skipped", "error": reason, "error_code": None})
+            continue
+        seen.add(sid)
+        row: dict[str, Any] = {"file": label, "id": sid}
+        rows.append(row)
+        planned.append((row, p, key))
 
-        tid = require_tenant_id(tenant_id)
-        stid = resolve_sub_tenant_id(sub_tenant_id)
+    tid = require_tenant_id(tenant_id)
+    stid = resolve_sub_tenant_id(sub_tenant_id)
+
+    if planned:
         wrapper = get_wrapper()
+        with spinner("Checking which files are already stored..."):
+            existing = _existing_ids(wrapper, [r["id"] for r, _, _ in planned], tid, stid)
+        for i, (row, p, key) in enumerate(planned, 1):
+            metadata: dict[str, Any] = {"id": row["id"]}
+            if row["file"] == key and len(json.dumps({"path": key}).encode()) <= _MAX_PATH_METADATA_BYTES:
+                metadata["additional_metadata"] = {"path": key}
+            try:
+                with spinner(f"Uploading {i}/{len(planned)}: {row['file']}"), p.open("rb") as fh:
+                    result = wrapper.context.ingest(
+                        kind="knowledge",
+                        documents=(row["file"], fh, guess_content_type(p)),
+                        document_metadata=json.dumps([metadata]),
+                        upsert=upsert,
+                        database=tid,
+                        collection=stid,
+                    )
+            except HydraDBClientError as e:
+                if e.status_code in _FATAL_UPLOAD_STATUSES:
+                    handle_api_error(e)
+                row.update(status="failed", error=_api_error_message(e), error_code=None)
+                continue
+            except httpx.RequestError as e:
+                handle_network_error(e)
+                return
+            except OSError as e:
+                row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
+                continue
+            item = next(iter(result.get("results") or []), {}) if isinstance(result, dict) else {}
+            row.update({k: v for k, v in item.items() if k not in row or v is not None})
+            row.setdefault("status", "queued")
+            if row["status"] not in ("failed", "errored") and existing is not None:
+                row["action"] = "updated" if row["id"] in existing else "new"
 
-        result = _execute(
-            f"Uploading {len(files)} file(s)...",
-            lambda: wrapper.context.ingest_many(
-                kind="knowledge",
-                documents=documents,
-                upsert=upsert,
-                database=tid,
-                collection=stid,
-            ),
-        )
-    finally:
-        for fh in opened:
-            fh.close()
+    for r in rows:
+        # A refused or skipped file was not stored by this run: offer no id for it.
+        if r.get("status") in ("failed", "errored", "skipped"):
+            r["id"] = None
+    failed = sum(1 for r in rows if r.get("status") in ("failed", "errored"))
+    skipped = sum(1 for r in rows if r.get("status") == "skipped")
+    summary = {
+        "success_count": len(rows) - failed - skipped,
+        "failed_count": failed,
+        "skipped_count": skipped,
+        "results": rows,
+    }
 
     def fmt(r: dict):
         table = Table(show_header=True, header_style="bold cyan", border_style="dim", pad_edge=True, expand=False)
-        table.add_column("Source ID")
-        table.add_column("Status")
-        for item in r.get("results", []):
-            sid = item.get("source_id") or item.get("id", "unknown")
-            status = _human_status(item.get("status", "processing"))
-            style = _status_style(status)
-            error = item.get("error")
-            status_display = f"[{style}]{status}[/{style}]"
-            if error:
-                status_display += f" [red]({error})[/red]"
-            table.add_row(sid, status_display)
+        table.add_column("File", overflow="fold")
+        table.add_column("Source ID", no_wrap=True)
+        table.add_column("Result", overflow="fold")
+        for item in r["results"]:
+            status = item.get("status") or "processing"
+            if status == "skipped":
+                result_text = f"[red]skipped[/red] [dim]({escape(item.get('error') or '')})[/dim]"
+            else:
+                label = _human_status(status)
+                style = _status_style(label)
+                result_text = f"[{style}]{label}[/{style}]"
+                if item.get("action"):
+                    result_text = f"{item['action']}, {result_text}"
+                if item.get("error"):
+                    result_text += f" [red]({escape(item['error'])})[/red]"
+            table.add_row(escape(item["file"]), item.get("id") or "[dim]-[/dim]", result_text)
+        ok = r["success_count"]
+        border = "green" if ok == len(r["results"]) else "yellow" if ok else "red"
         return Panel(
             table,
-            title=f"[bold cyan]/// Uploaded {len(files)} file(s) to '{tid}'[/bold cyan]",
-            subtitle="[dim]Run 'hydradb verify' to check processing status[/dim]",
-            border_style="green",
+            title=f"[bold cyan]/// Uploaded {ok} of {len(r['results'])} file(s) to '{escape(tid)}'[/bold cyan]",
+            subtitle="[dim]Run 'hydradb verify <id>' to check processing status[/dim]",
+            border_style=border,
             padding=(0, 1),
         )
 
-    print_result(result, fmt)
+    print_result(summary, fmt)
+    if failed or skipped:
+        parts = [f"{n} {what}" for n, what in ((failed, "failed"), (skipped, "skipped")) if n]
+        err_console.print(
+            f"  [hydra.error]\u2717[/hydra.error] {' and '.join(parts)} of {len(rows)} file(s); "
+            "the others were uploaded."
+            if summary["success_count"]
+            else f"  [hydra.error]\u2717[/hydra.error] No file was uploaded ({' and '.join(parts)})."
+        )
+        raise typer.Exit(code=1)
 
 
 # ── update ───────────────────────────────────────────────────────────────────

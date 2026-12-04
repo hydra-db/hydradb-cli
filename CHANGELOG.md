@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
+
 ## 0.2.3 - 2026-11-28
 
 ### Added
@@ -41,6 +47,9 @@
 
 ### Changed
 
+- **File ingest gives each file a stable id made from its path (OSS-106).** The API's own id for an upload is a hash of the content, so an edited file got a new id, the old version stayed searchable, and `--upsert` did nothing for files. `hydradb ingest <files>` now sends an id made from the file's path relative to `--root` (default: the current directory). Ingesting the same path again replaces the stored version, or is refused with `--no-upsert`. Files ingested before this change keep their old ids, so the first re-ingest of each one adds a copy that you can remove with `hydradb delete`. The deprecated `knowledge upload` defaults to no upsert, so it now refuses an edited file that is already stored; pass `--upsert`.
+- **File ingest reports one row per file and exits 1 when any file fails (OSS-107).** The table shows the file's relative path, its id and `new` or `updated`. A refused file shows no id, because nothing was stored. A file that is missing, empty, a directory or listed twice is skipped with a reason, and the rest of the batch is still uploaded. An API error on one file (for example 413) fails that file only. 401, 403, 429 and network errors still stop the command. `-o json` adds `file`, `action` and `skipped_count`.
+- File parts are sent with a guessed Content-Type. A file without a known extension (`Dockerfile`, `LICENSE`, `Makefile`) is sent as `text/plain` when it is UTF-8 text, so the API accepts it. Before, it went as `application/octet-stream` and was refused. The relative path is stored as `additional_metadata.path`; the API keeps only the file name as the title.
 - **`database readiness` exits 3 when the database is not ready (OSS-110).** It exited 0, so a script could not wait on it. `--wait` polls until the database is ready, and `--timeout` (default 300 seconds) sets how long.
 
 ### Added
