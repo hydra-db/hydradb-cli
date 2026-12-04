@@ -476,7 +476,8 @@ Removes memories or knowledge sources by ID, and prompts for confirmation unless
 is passed. Without `--kind`, the CLI looks the IDs up and deletes them from the one kind
 that holds them, so `hydradb ingest -t ... --source-id k` then `hydradb delete k` works. It
 deletes nothing, and asks for `--kind`, when an ID is stored both as a knowledge source
-and as a memory, or when the IDs are split across the two kinds.
+and as a memory, or when the IDs are split across the two kinds. The lookup sees indexed items
+only, so to delete an item that is still being ingested, pass `--kind`.
 
 ```bash
 hydradb delete source_abc123 --yes

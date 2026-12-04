@@ -2188,7 +2188,8 @@ class TestDeleteFindsTheKind:
         with _patch_wrapper(w):
             result = runner.invoke(app, ["-o", "json", "delete", "ghost", "-y"])
         assert result.exit_code == 1
-        assert "no knowledge source or memory has the id ghost" in json.loads(result.stderr)["error"]
+        error = json.loads(result.stderr)["error"]
+        assert "no knowledge source or memory has the id ghost" in error and "pass --kind" in error
         w.context.delete.assert_not_called()
 
     def test_more_than_100_ids_are_looked_up_in_pages(self):

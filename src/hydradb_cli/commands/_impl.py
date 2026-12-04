@@ -909,7 +909,11 @@ def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: s
             f"({_ids_text(sorted(memory))}). Delete each kind with its own --kind. Nothing was deleted."
         )
     if not knowledge and not memory:
-        print_error(f"Nothing deleted: no knowledge source or memory has the id {_ids_text(ids)}.")
+        # The lookup lists indexed items only; one still being ingested may be missing.
+        print_error(
+            f"Nothing deleted: no knowledge source or memory has the id {_ids_text(ids)}. "
+            "An item that is still being ingested may not be listed yet: pass --kind to delete it anyway."
+        )
     return "knowledge" if knowledge else "memory"
 
 
