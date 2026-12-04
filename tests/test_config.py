@@ -237,11 +237,54 @@ class TestGetFullConfig:
 
 
 class TestCorruptConfig:
-    def test_corrupt_json_returns_empty(self, clean_config):
+    """OSS-155: a config file that cannot be used is an error, never an empty config."""
+
+    @pytest.mark.parametrize(
+        ("content", "problem"),
+        [
+            ('{"api_key": "x", ', "is not valid JSON"),
+            ("not valid json{{{", "is not valid JSON"),
+            ('["api_key"]', "must hold a JSON object, not list"),
+        ],
+    )
+    def test_unusable_file_stops_with_its_path(self, clean_config, capsys, content, problem):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text(content)
+        with pytest.raises(typer.Exit) as exc:
+            get_tenant_id()
+        assert exc.value.exit_code == 1
+        err = capsys.readouterr().err
+        # Rich wraps long paths mid-token at the captured width; compare without whitespace.
+        assert str(clean_config) in "".join(err.split())
+        assert problem in " ".join(err.split()) and "hydradb logout" in err
+
+    def test_unreadable_file_is_an_error(self, clean_config, capsys):
+        clean_config.mkdir(parents=True)  # a directory: exists, but read_text raises OSError
+        with pytest.raises(typer.Exit):
+            get_api_key()
+        assert "cannot be read" in capsys.readouterr().err
+
+    def test_save_never_overwrites_a_corrupt_file(self, clean_config):
+        # `config set` / `login` used to read the corrupt file as {} and write a
+        # new one, which lost the saved api_key for good.
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text('{"api_key": "keep-me", ')
+        with pytest.raises(typer.Exit):
+            save_config(database="db1")
+        assert clean_config.read_text() == '{"api_key": "keep-me", '
+
+    def test_env_values_still_win_without_reading_the_file(self, clean_config, monkeypatch):
         clean_config.parent.mkdir(parents=True, exist_ok=True)
         clean_config.write_text("not valid json{{{")
+        monkeypatch.setenv(ENV_API_KEY, "env-key")
+        assert get_api_key() == "env-key"
+
+    def test_logout_removes_a_corrupt_file(self, clean_config):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text("not valid json{{{")
+        clear_config()
+        assert not clean_config.exists()
         assert get_api_key() is None
-        assert get_tenant_id() is None
 
 
 class TestTimeoutSeconds:

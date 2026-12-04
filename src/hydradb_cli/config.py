@@ -14,6 +14,9 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import NoReturn
+
+from hydradb_cli.output import print_error
 
 # Canonical environment variable names (CONTRACT §1).
 ENV_API_KEY = "HYDRADB_API_KEY"
@@ -83,12 +86,33 @@ def _ensure_config_dir() -> None:
 
 
 def _read_config_file() -> dict:
-    if CONFIG_FILE.exists():
-        try:
-            return json.loads(CONFIG_FILE.read_text())
-        except (json.JSONDecodeError, OSError):
-            return {}
-    return {}
+    """The config file as a dict, ``{}`` when there is no file.
+
+    A file that exists but cannot be read, is not valid JSON, or is not a JSON
+    object stops the command with an error that names the file. Treating it
+    as empty would hide the user's saved key and database behind a confusing
+    "No database specified", and the next ``config set`` would overwrite the
+    file and lose the saved API key.
+    """
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except json.JSONDecodeError as e:
+        _config_file_error(f"is not valid JSON ({e})")
+    except OSError as e:
+        _config_file_error(f"cannot be read ({e.strerror or e})")
+    if not isinstance(data, dict):
+        _config_file_error(f"must hold a JSON object, not {type(data).__name__}")
+    return data
+
+
+def _config_file_error(problem: str) -> NoReturn:
+    print_error(
+        f"Config file {CONFIG_FILE} {problem}. Fix the file, or remove it with 'hydradb logout' "
+        "and run 'hydradb login' again. Nothing was changed."
+    )
+    raise AssertionError("print_error exits")  # pragma: no cover - print_error always raises
 
 
 def _write_config_file(data: dict) -> None:

@@ -27,7 +27,7 @@ from hydra_db.core.api_error import ApiError
 from hydra_db.core.file import File
 from hydra_db.core.parse_error import ParsingError
 
-from hydradb_cli.hydra.errors import HydraDBClientError, _stringify_body, translate_sdk_error
+from hydradb_cli.hydra.errors import HydraDBClientError, _stringify_body, request_id_from, translate_sdk_error
 
 # Restated rather than imported from ``config`` to keep this module free of a
 # dependency on CLI configuration — the wrapper is meant to be portable.
@@ -97,11 +97,13 @@ def _read_body(response: httpx.Response) -> Any:
         if not response.is_error:
             kind = response.headers.get("content-type") or "no content type"
             raise HydraDBClientError(
-                response.status_code, f"expected a JSON response, got {kind}: {response.text[:200]}"
+                response.status_code,
+                f"expected a JSON response, got {kind}: {response.text[:200]}",
+                request_id_from(response.headers),
             ) from None
         body = response.text or None
     if response.is_error:
-        raise HydraDBClientError(response.status_code, _stringify_body(body))
+        raise HydraDBClientError(response.status_code, _stringify_body(body), request_id_from(response.headers, body))
     return body
 
 

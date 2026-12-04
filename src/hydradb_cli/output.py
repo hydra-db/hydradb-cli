@@ -89,16 +89,25 @@ def print_warning(message: str) -> None:
         console.print(f"  [hydra.warning]![/hydra.warning] {message}")
 
 
-def print_error(message: str, exit_code: int = 1) -> None:
+def print_error(message: str, exit_code: int = 1, request_id: str | None = None) -> None:
     """Print an error message to stderr and exit.
 
     In json mode the error is a JSON object, still on stderr, so stdout only
     ever carries a result and ``hydradb -o json ... | jq`` never parses an error.
+    ``request_id`` is the API's id for the failed request: it is added as a
+    ``request_id`` key in json mode and as a ``request id: ...`` line under the
+    message in human mode, so the user has something to quote to support.
     """
     if _output_format == "json":
-        typer.echo(json.dumps({"success": False, "error": message}), err=True)
+        payload: dict[str, Any] = {"success": False, "error": message}
+        if request_id:
+            payload["request_id"] = request_id
+        typer.echo(json.dumps(payload), err=True)
     else:
         err_console.print(f"  [hydra.error]\u2717 Error:[/hydra.error] {message}")
+        if request_id:
+            # Own line, never wrapped, so the id copies whole.
+            err_console.print(f"    [dim]request id: {escape(request_id)}[/dim]", soft_wrap=True)
     raise typer.Exit(code=exit_code)
 
 

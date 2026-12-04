@@ -42,6 +42,10 @@ from hydradb_cli.utils.common import (
 VALID_MODES = {"fast", "thinking"}
 VALID_OPERATORS = {"or", "and", "phrase"}
 VALID_KINDS = {"knowledge", "memory"}
+# Reads (`query`, `list`, `relations`) also take `all`, and it is their default:
+# the docs promise both corpora when --kind is omitted, and a memory saved with
+# the default `ingest` must come back from the default `query` and `list`.
+READ_KINDS = VALID_KINDS | {"all"}
 VALID_RATINGS = {"positive", "negative", "neutral"}
 # Who is reporting. Validated locally for the same reason --rating is: the
 # server rejects anything else, but only after a round trip, and a typo like
@@ -76,6 +80,15 @@ def _execute(spinner_msg: str, call: Callable[[], Any]) -> Any:
         handle_api_error(e)
     except httpx.RequestError as e:
         handle_network_error(e)
+
+
+def _read_kind(kind: str | None) -> str:
+    """Validate a read's --kind; no --kind means both corpora (``all``)."""
+    if kind is None:
+        return "all"
+    if kind not in READ_KINDS:
+        print_error(f"--kind must be one of: {', '.join(sorted(READ_KINDS))}. Got '{kind}'.")
+    return kind
 
 
 # ── query ────────────────────────────────────────────────────────────────────
@@ -151,8 +164,7 @@ def do_query(
 ) -> None:
     if not query.strip():
         print_error("Query cannot be empty.")
-    if kind and kind not in VALID_KINDS:
-        print_error(f"--kind must be one of: {', '.join(sorted(VALID_KINDS))}. Got '{kind}'.")
+    kind = _read_kind(kind)
     if mode and mode not in VALID_MODES:
         print_error(f"--mode must be one of: {', '.join(sorted(VALID_MODES))}. Got '{mode}'.")
     if operator and operator not in VALID_OPERATORS:
@@ -718,8 +730,7 @@ def do_list(
     sub_tenant_id: str | None = None,
     spinner_msg: str = "Fetching sources...",
 ) -> None:
-    if kind and kind not in VALID_KINDS:
-        print_error(f"--kind must be one of: {', '.join(sorted(VALID_KINDS))}. Got '{kind}'.")
+    kind = _read_kind(kind)
     if page is not None and page < 1:
         print_error(f"--page must be at least 1, got {page}.")
     if page_size is not None and (page_size < 1 or page_size > 100):
@@ -835,22 +846,69 @@ def do_inspect(
 # ── delete ───────────────────────────────────────────────────────────────────
 
 
+def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> str:
+    """The one corpus that holds ``ids``, for a delete without --kind.
+
+    ``ingest`` picks the kind from the input (text is a memory, a file is
+    knowledge), so ``delete`` finds it from the ids instead of guessing one
+    default for both. It deletes only what it can place: an id stored as both
+    kinds, or ids split across the two, stop with nothing deleted, because the
+    API's ``type=all`` delete would remove both copies.
+    """
+    found: dict[str, set[str]] = {}
+    wanted = set(ids)
+    for corpus in ("knowledge", "memory"):
+        hits: set[str] = set()
+        for start in range(0, len(ids), 100):
+            batch = ids[start : start + 100]
+            listed = _execute(
+                "Finding the items...",
+                lambda corpus=corpus, batch=batch: wrapper.context.list(
+                    kind=corpus, ids=batch, page_size=100, database=database, collection=collection
+                ),
+            )
+            rows = (
+                ((listed.get("sources") or []) + (listed.get("user_memories") or []))
+                if isinstance(listed, dict)
+                else []
+            )
+            hits.update(r.get("id") or r.get("memory_id") or r.get("source_id") for r in rows if isinstance(r, dict))
+        found[corpus] = hits & wanted
+    knowledge, memory = found["knowledge"], found["memory"]
+    both = knowledge & memory
+    if both:
+        print_error(
+            f"{', '.join(sorted(both))}: stored both as a knowledge source and as a memory. "
+            "Pass --kind knowledge or --kind memory to choose one. Nothing was deleted."
+        )
+    if knowledge and memory:
+        print_error(
+            f"These ids are knowledge sources ({', '.join(sorted(knowledge))}) and memories "
+            f"({', '.join(sorted(memory))}). Delete each kind with its own --kind. Nothing was deleted."
+        )
+    if not knowledge and not memory:
+        print_error(f"Nothing deleted: no knowledge source or memory has the id {', '.join(ids)}.")
+    return "knowledge" if knowledge else "memory"
+
+
 def do_delete(
     ids: list[str],
     *,
-    kind: str,
+    kind: str | None,
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
     clean_ids = [i.strip() for i in ids if i.strip()]
     if not clean_ids:
         print_error("IDs cannot be empty.")
-    if kind not in VALID_KINDS:
+    if kind is not None and kind not in VALID_KINDS:
         print_error(f"--kind must be one of: {', '.join(sorted(VALID_KINDS))}. Got '{kind}'.")
 
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
+    if kind is None:
+        kind = _kind_holding(wrapper, clean_ids, tid, stid)
 
     result = _execute(
         "Deleting...",
@@ -863,7 +921,12 @@ def do_delete(
     # exit, and `{"success":false,"error":…}` in json mode) rather than claiming
     # a deletion that never happened.
     if result.get("success") is False:
-        print_error(f"Nothing deleted: no matching {noun} for {', '.join(clean_ids)}.")
+        other = "knowledge" if kind == "memory" else "memory"
+        print_error(
+            f"Nothing deleted: no matching {noun} for {', '.join(clean_ids)}. "
+            f"If it is a {'knowledge source' if other == 'knowledge' else 'memory'}, pass --kind {other}, "
+            "or omit --kind to find it."
+        )
 
     # The API also answers success:true when only SOME ids matched. The truth is
     # per id in `results`, so count from there, not from the ids that were sent.
@@ -907,8 +970,7 @@ def do_relations(
 ) -> None:
     if not source_id.strip():
         print_error("Source ID cannot be empty.")
-    if kind and kind not in VALID_KINDS:
-        print_error(f"--kind must be one of: {', '.join(sorted(VALID_KINDS))}. Got '{kind}'.")
+    kind = _read_kind(kind)
     if limit is not None and limit < 1:
         print_error(f"--limit must be at least 1, got {limit}.")
 
@@ -916,10 +978,23 @@ def do_relations(
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
 
-    result = _execute(
-        "Fetching graph relations...",
-        lambda: wrapper.context.relations(id=source_id, kind=kind, limit=limit, acl=acl, database=tid, collection=stid),
-    )
+    def fetch(corpus: str) -> dict:
+        return _execute(
+            "Fetching graph relations...",
+            lambda: wrapper.context.relations(
+                id=source_id, kind=corpus, limit=limit, acl=acl, database=tid, collection=stid
+            ),
+        )
+
+    # The relations endpoint reads one corpus per call, and its own `type=all`
+    # reads knowledge only. So "both" is knowledge first, then memory when the
+    # id has no knowledge relations: an id is a knowledge source or a memory.
+    if kind == "all":
+        result = fetch("knowledge")
+        if not (isinstance(result, dict) and result.get("relations")):
+            result = fetch("memory")
+    else:
+        result = fetch(kind)
 
     def fmt(r: dict):
         relations_list = r.get("relations") or []

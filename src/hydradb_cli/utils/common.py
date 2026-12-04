@@ -150,7 +150,10 @@ def handle_api_error(e: HydraDBClientError, hint: str | None = None) -> None:
     label = _STATUS_LABELS.get(e.status_code, "API error")
     msg = _extract_error_message(e.detail)
     hint = hint or _STATUS_HINTS.get(e.status_code)
-    print_error(" ".join(part for part in (f"{label} (HTTP {e.status_code}):", msg, hint) if part))
+    print_error(
+        " ".join(part for part in (f"{label} (HTTP {e.status_code}):", msg, hint) if part),
+        request_id=getattr(e, "request_id", None),
+    )
 
 
 def handle_network_error(e: httpx.RequestError) -> None:
@@ -171,9 +174,26 @@ def require_non_empty(value: str | None, name: str) -> str:
     return value.strip()  # type: ignore[union-attr]
 
 
+def read_stdin_to_eof() -> str | None:
+    """Read piped stdin until the writer closes it, however long that takes.
+
+    For an explicit ``--text -``: the user asked for stdin, so a slow producer
+    (``git log``, ``curl``, an LLM call) must not be cut off. Returns the
+    stripped content, or None when it is empty or unreadable.
+    """
+    try:
+        data = sys.stdin.read()
+    except (OSError, ValueError):
+        return None
+    return data.strip() or None
+
+
 def read_stdin_safe() -> str | None:
     """Read from stdin if data is available, without hanging.
 
+    Only for input the user did NOT ask for (no ``--text``): a caller can leave
+    an open pipe on stdin that never closes, so wait at most 0.1 s for the
+    first byte. An explicit ``--text -`` uses :func:`read_stdin_to_eof`.
     Returns the stripped content or None if nothing is available.
     """
     if sys.stdin.isatty():

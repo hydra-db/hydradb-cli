@@ -286,7 +286,9 @@ the SDK response envelope back to the same plain-dict shape, so `jq` pipelines
 keep working across SDK updates.
 
 Errors always go to stderr, in JSON mode too (`{"success": false, "error": "..."}`),
-so stdout only carries a result. A failed command exits non-zero.
+so stdout only carries a result. A failed command exits non-zero. When the API
+answered, the error also carries the API's request id (`"request_id"` in JSON mode, a
+`request id: ...` line in human mode). Give that id to support.
 
 ---
 
@@ -308,7 +310,7 @@ Retrieve knowledge or memories — the single entry point for search.
 
 | Option | Description |
 |--------|-------------|
-| `--kind` | Corpus to search: `memory` or `knowledge`. Omit to search both |
+| `--kind` | Corpus to search: `memory`, `knowledge`, or `all`. Omit to search both (`all`) |
 | `--operator` | Keyword operator: `or`, `and`, `phrase` |
 | `--max-results` / `-n` | Maximum results, 1–50 (default `10`) |
 | `--mode` / `-m` | Retrieval mode: `fast` or `thinking` |
@@ -374,7 +376,7 @@ file arguments are always knowledge sources.
 | Option | Description |
 |--------|-------------|
 | `--kind` | `memory` (default) or `knowledge` |
-| `--text` / `-t` | Text to ingest. Use `-` to read from stdin |
+| `--text` / `-t` | Text to ingest. Use `-` to read piped stdin to the end (`git log -1 \| hydradb ingest -t -`). With `-`, a terminal on stdin is an error |
 | `--title` | Optional title |
 | `--source-id` | Client-assigned source identifier |
 | `--user-name` | User name (memory only) |
@@ -448,9 +450,9 @@ Browse and read back what you have stored.
 
 | Command | What it does | Key options |
 |---------|--------------|-------------|
-| `list` | Lists ingested sources and memories | `--kind`, `--page`, `--page-size` |
+| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size` |
 | `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`) |
-| `relations <id>` | Knowledge graph triplets linked to a source | `--kind`, `--limit` |
+| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit` |
 | `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources` |
 | `verify <ids...>` | Checks indexing progress of uploaded sources | — |
 
@@ -470,8 +472,11 @@ hydradb verify source_abc123
 
 ### delete
 
-Removes memories or knowledge sources by ID. Defaults to `--kind knowledge`, and prompts
-for confirmation unless `--yes` is passed.
+Removes memories or knowledge sources by ID, and prompts for confirmation unless `--yes`
+is passed. Without `--kind`, the CLI looks the IDs up and deletes them from the one kind
+that holds them, so `hydradb ingest -t ... --source-id k` then `hydradb delete k` works. It
+deletes nothing, and asks for `--kind`, when an ID is stored both as a knowledge source
+and as a memory, or when the IDs are split across the two kinds.
 
 ```bash
 hydradb delete source_abc123 --yes
