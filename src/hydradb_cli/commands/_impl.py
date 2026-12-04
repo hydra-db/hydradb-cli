@@ -16,6 +16,7 @@ import math
 import mimetypes
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -509,6 +510,114 @@ def _api_error_message(e: HydraDBClientError) -> str:
 # Errors that would fail every file the same way: stop instead of repeating them.
 _FATAL_UPLOAD_STATUSES = {0, 401, 403, 429}
 
+# Files are sent several to a request (OSS-162). The API takes up to 1000 items
+# and 50 MiB per file in one request, and caps the whole multipart body at
+# 51 MiB. The free plan also refuses more than 10 MiB of file bytes in one
+# request (413, "split the batch"). So a batch holds at most 20 files and
+# 10 MiB; a larger file goes alone, and the API rules on it.
+_BATCH_MAX_FILES = 20
+_BATCH_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _upload_batches(planned: list[tuple[dict[str, Any], Path, str]]) -> list[list[tuple[dict[str, Any], Path, str]]]:
+    """Group the planned files, in order, into batches within the limits above."""
+    batches: list[list[tuple[dict[str, Any], Path, str]]] = []
+    current: list[tuple[dict[str, Any], Path, str]] = []
+    size = 0
+    for entry in planned:
+        try:
+            n = entry[1].stat().st_size
+        except OSError:
+            n = 0
+        if current and (len(current) >= _BATCH_MAX_FILES or size + n > _BATCH_MAX_BYTES):
+            batches.append(current)
+            current, size = [], 0
+        current.append(entry)
+        size += n
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _upload_metadata(row: dict[str, Any], key: str) -> dict[str, Any]:
+    """The ``document_metadata`` item for one file: its id, and its path when that fits."""
+    metadata: dict[str, Any] = {"id": row["id"]}
+    if row["file"] == key and len(json.dumps({"path": key}).encode()) <= _MAX_PATH_METADATA_BYTES:
+        metadata["additional_metadata"] = {"path": key}
+    return metadata
+
+
+def _upload_batch(
+    wrapper: HydraDB,
+    batch: list[tuple[dict[str, Any], Path, str]],
+    *,
+    upsert: bool,
+    database: str,
+    collection: str | None,
+    label: str,
+) -> None:
+    """Send ``batch`` as one request and write each file's outcome into its row.
+
+    A file that cannot be opened is skipped and the rest are sent. When the API
+    refuses the whole request with a 4xx, nothing was stored, so each file is
+    sent again on its own to find the one it refused. After a 5xx the outcome
+    is unknown, so nothing is sent again and each file of the batch fails.
+    """
+    with ExitStack() as stack:
+        sent: list[tuple[dict[str, Any], Path, str]] = []
+        documents = []
+        for row, p, key in batch:
+            try:
+                fh = stack.enter_context(p.open("rb"))
+            except OSError as e:
+                row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
+                continue
+            sent.append((row, p, key))
+            documents.append((row["file"], fh, guess_content_type(p)))
+        if not sent:
+            return
+        try:
+            with spinner(label):
+                result = wrapper.context.ingest(
+                    kind="knowledge",
+                    documents=documents,
+                    document_metadata=json.dumps([_upload_metadata(row, key) for row, _, key in sent]),
+                    upsert=upsert,
+                    database=database,
+                    collection=collection,
+                )
+        except HydraDBClientError as e:
+            if e.status_code in _FATAL_UPLOAD_STATUSES:
+                handle_api_error(e)
+            if len(sent) > 1 and 400 <= e.status_code < 500:
+                stack.close()
+                for i, entry in enumerate(sent, 1):
+                    _upload_batch(
+                        wrapper,
+                        [entry],
+                        upsert=upsert,
+                        database=database,
+                        collection=collection,
+                        label=f"{label} (one at a time: {i}/{len(sent)})",
+                    )
+                return
+            for row, _, _ in sent:
+                row.update(status="failed", error=_api_error_message(e), error_code=None)
+            return
+        except OSError as e:
+            for row, _, _ in sent:
+                row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
+            return
+
+    items = [i for i in (result.get("results") or []) if isinstance(i, dict)] if isinstance(result, dict) else []
+    by_id = {i["id"]: i for i in items if i.get("id")}
+    for pos, (row, _, _) in enumerate(sent):
+        item = by_id.get(row["id"])
+        if item is None and len(items) == len(sent):
+            item = items[pos]
+        row.update({k: v for k, v in (item or {}).items() if k not in row or v is not None})
+        row.setdefault("status", "queued")
+
 
 def do_ingest_knowledge_files(
     files: list[str],
@@ -518,11 +627,11 @@ def do_ingest_knowledge_files(
     tenant_id: str | None = None,
     sub_tenant_id: str | None = None,
 ) -> None:
-    """Upload each file as a knowledge source, one request per file.
+    """Upload files as knowledge sources, several files to a request.
 
     A file that cannot be read is skipped with a reason, and a file the API
-    refuses is reported, while the rest of the batch goes on. The exit code is 1
-    when any file was skipped or failed.
+    refuses is reported, while the rest of the files go on. Each file keeps its
+    own row and result. The exit code is 1 when any file was skipped or failed.
     """
     if not files:
         print_error("At least one file path is required.")
@@ -556,35 +665,25 @@ def do_ingest_knowledge_files(
         wrapper = get_wrapper()
         with spinner("Checking which files are already stored..."):
             existing = _existing_ids(wrapper, [r["id"] for r, _, _ in planned], tid, stid)
-        for i, (row, p, key) in enumerate(planned, 1):
-            metadata: dict[str, Any] = {"id": row["id"]}
-            if row["file"] == key and len(json.dumps({"path": key}).encode()) <= _MAX_PATH_METADATA_BYTES:
-                metadata["additional_metadata"] = {"path": key}
+        done = 0
+        for batch in _upload_batches(planned):
+            first, last = done + 1, done + len(batch)
+            span = f"{first}" if first == last else f"{first}-{last}"
             try:
-                with spinner(f"Uploading {i}/{len(planned)}: {row['file']}"), p.open("rb") as fh:
-                    result = wrapper.context.ingest(
-                        kind="knowledge",
-                        documents=(row["file"], fh, guess_content_type(p)),
-                        document_metadata=json.dumps([metadata]),
-                        upsert=upsert,
-                        database=tid,
-                        collection=stid,
-                    )
-            except HydraDBClientError as e:
-                if e.status_code in _FATAL_UPLOAD_STATUSES:
-                    handle_api_error(e)
-                row.update(status="failed", error=_api_error_message(e), error_code=None)
-                continue
+                _upload_batch(
+                    wrapper,
+                    batch,
+                    upsert=upsert,
+                    database=tid,
+                    collection=stid,
+                    label=f"Uploading {span} of {len(planned)} file(s)",
+                )
             except httpx.RequestError as e:
                 handle_network_error(e)
                 return
-            except OSError as e:
-                row.update(status="skipped", error=f"cannot read: {e.strerror or e}", error_code=None)
-                continue
-            item = next(iter(result.get("results") or []), {}) if isinstance(result, dict) else {}
-            row.update({k: v for k, v in item.items() if k not in row or v is not None})
-            row.setdefault("status", "queued")
-            if row["status"] not in ("failed", "errored") and existing is not None:
+            done = last
+        for row, _, _ in planned:
+            if row.get("status") not in ("failed", "errored", "skipped") and existing is not None:
                 row["action"] = "updated" if row["id"] in existing else "new"
 
     for r in rows:
