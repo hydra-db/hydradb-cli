@@ -37,11 +37,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`delete` reports the real count (OSS-108).** It printed "Deleted 2" when only one of two ids existed, and exited 0. It now counts from the API's per-id `results`, prints "Deleted 1 of 2", lists the ids that were not deleted on stderr, and exits 1. A short `deleted_count` without per-id results also exits 1.
+- **`list` and `verify` never cut an id (OSS-109).** On an 80-column terminal the id was shortened with "…", so it could not be copied into `inspect` or `delete`. The id column now keeps its full width, and the title wraps.
+- **JSON-mode errors go to stderr (OSS-110).** `-o json` printed `{"success": false, ...}` on stdout, although the docs say errors go to stderr. stdout now only carries a result.
+- **`-o/--output` is accepted after the subcommand (OSS-110).** `hydradb list -o json` failed with "No such option: -o".
+- **`--help` no longer shows `<bool>` and `<str>` on every flag (OSS-110).** typer 0.27 and later print the Python type of each option. `typer` is pinned below 0.27.
+
 ### Changed
 
 - **File ingest gives each file a stable id made from its path (OSS-106).** The API's own id for an upload is a hash of the content, so an edited file got a new id, the old version stayed searchable, and `--upsert` did nothing for files. `hydradb ingest <files>` now sends an id made from the file's path relative to `--root` (default: the current directory). Ingesting the same path again replaces the stored version, or is refused with `--no-upsert`. Files ingested before this change keep their old ids, so the first re-ingest of each one adds a copy that you can remove with `hydradb delete`. The deprecated `knowledge upload` defaults to no upsert, so it now refuses an edited file that is already stored; pass `--upsert`.
 - **File ingest reports one row per file and exits 1 when any file fails (OSS-107).** The table shows the file's relative path, its id and `new` or `updated`. A refused file shows no id, because nothing was stored. A file that is missing, empty, a directory or listed twice is skipped with a reason, and the rest of the batch is still uploaded. An API error on one file (for example 413) fails that file only. 401, 403, 429 and network errors still stop the command. `-o json` adds `file`, `action` and `skipped_count`.
 - File parts are sent with a guessed Content-Type. A file without a known extension (`Dockerfile`, `LICENSE`, `Makefile`) is sent as `text/plain` when it is UTF-8 text, so the API accepts it. Before, it went as `application/octet-stream` and was refused. The relative path is stored as `additional_metadata.path`; the API keeps only the file name as the title.
+- **`database readiness` exits 3 when the database is not ready (OSS-110).** It exited 0, so a script could not wait on it. `--wait` polls until the database is ready, and `--timeout` (default 300 seconds) sets how long.
 
 ### Added
 
