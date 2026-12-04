@@ -172,16 +172,6 @@ class TestIngest:
         w2.context.delete(ids=["foo"], kind="knowledge")
         assert json.loads(cap_delete["request"].content)["ids"] == ["foo"]
 
-    def test_ingest_many_merges_results(self):
-        # Each file gets one call; results and counts are merged.
-        w = _wrapper_with_response(
-            {"success": True, "data": {"success_count": 1, "failed_count": 0, "results": [{"id": "x"}]}, "meta": {}}
-        )
-        docs = [("a.txt", b"aaa", None), ("b.txt", b"bbb", None)]
-        result = w.context.ingest_many(kind="knowledge", documents=docs)
-        assert result["success_count"] == 2
-        assert len(result["results"]) == 2
-
     def test_ingest_knowledge_text_sends_the_acl_on_the_item(self):
         captured = {}
         w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)

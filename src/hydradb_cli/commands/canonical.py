@@ -137,7 +137,16 @@ def ingest(
     user_name: str | None = typer.Option(None, "--user-name", help="User name (memory only)."),
     infer: bool = typer.Option(True, "--infer/--no-infer", help="Extract insights and build knowledge graph."),
     markdown: bool = typer.Option(False, "--markdown", help="Treat text as markdown (memory only)."),
-    upsert: bool = typer.Option(True, "--upsert/--no-upsert", help="Update existing items with the same source_id."),
+    upsert: bool = typer.Option(
+        True,
+        "--upsert/--no-upsert",
+        help="Update existing items with the same source_id. A file's id comes from its path, so re-ingesting a file replaces it.",
+    ),
+    root: str | None = typer.Option(
+        None,
+        "--root",
+        help="Directory that file paths are taken relative to, for each file's id and label. Default: the current directory.",
+    ),
     acl: list[str] | None = typer.Option(
         None,
         "--acl",
@@ -170,8 +179,10 @@ def ingest(
             print_error("--markdown does not apply to file ingest; pass files only.")
         if not infer:
             print_error("--infer/--no-infer does not apply to file ingest; pass files only.")
-        _impl.do_ingest_knowledge_files(files, upsert=upsert, tenant_id=tid, sub_tenant_id=stid)
+        _impl.do_ingest_knowledge_files(files, upsert=upsert, root=root, tenant_id=tid, sub_tenant_id=stid)
         return
+    if root:
+        print_error("--root applies to file ingest only; pass files with it.")
     if kind == "knowledge":
         if user_name:
             print_error("--user-name applies to memories only; it cannot be combined with --kind knowledge.")

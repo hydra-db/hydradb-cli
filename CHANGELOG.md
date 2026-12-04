@@ -37,6 +37,12 @@
 
 ## Unreleased
 
+### Changed
+
+- **File ingest gives each file a stable id made from its path (OSS-106).** The API's own id for an upload is a hash of the content, so an edited file got a new id, the old version stayed searchable, and `--upsert` did nothing for files. `hydradb ingest <files>` now sends an id made from the file's path relative to `--root` (default: the current directory). Ingesting the same path again replaces the stored version, or is refused with `--no-upsert`. Files ingested before this change keep their old ids, so the first re-ingest of each one adds a copy that you can remove with `hydradb delete`. The deprecated `knowledge upload` defaults to no upsert, so it now refuses an edited file that is already stored; pass `--upsert`.
+- **File ingest reports one row per file and exits 1 when any file fails (OSS-107).** The table shows the file's relative path, its id and `new` or `updated`. A refused file shows no id, because nothing was stored. A file that is missing, empty, a directory or listed twice is skipped with a reason, and the rest of the batch is still uploaded. An API error on one file (for example 413) fails that file only. 401, 403, 429 and network errors still stop the command. `-o json` adds `file`, `action` and `skipped_count`.
+- File parts are sent with a guessed Content-Type. A file without a known extension (`Dockerfile`, `LICENSE`, `Makefile`) is sent as `text/plain` when it is UTF-8 text, so the API accepts it. Before, it went as `application/octet-stream` and was refused. The relative path is stored as `additional_metadata.path`; the API keeps only the file name as the title.
+
 ### Added
 
 - **`hydradb feedback` — report whether a query's results were actually useful.** `POST /feedback` had no CLI surface. It correlates on one key, the `request_id` from the query's `meta`, and nothing else about the original query is re-sent, so nothing has to be trusted from the client.
