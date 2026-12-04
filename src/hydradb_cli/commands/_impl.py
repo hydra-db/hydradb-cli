@@ -28,7 +28,15 @@ from rich.table import Table
 from rich.text import Text
 
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.output import err_console, make_kv_table, make_table, print_error, print_result, spinner
+from hydradb_cli.output import (
+    err_console,
+    get_output_format,
+    make_kv_table,
+    make_table,
+    print_error,
+    print_result,
+    spinner,
+)
 from hydradb_cli.utils.common import (
     _extract_error_message,
     get_wrapper,
@@ -850,6 +858,16 @@ def do_inspect(
 # ── delete ───────────────────────────────────────────────────────────────────
 
 
+def _ids_text(ids) -> str:
+    """Ids joined for an error message: escaped for Rich markup in human mode only.
+
+    JSON errors are read by scripts, so an id like ``notes[draft]`` must reach
+    them unchanged; in human mode the brackets must not be parsed as markup.
+    """
+    joined = ", ".join(ids)
+    return joined if get_output_format() == "json" else escape(joined)
+
+
 def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> str:
     """The one corpus that holds ``ids``, for a delete without --kind.
 
@@ -882,16 +900,16 @@ def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: s
     both = knowledge & memory
     if both:
         print_error(
-            f"{', '.join(sorted(both))}: stored both as a knowledge source and as a memory. "
+            f"{_ids_text(sorted(both))}: stored both as a knowledge source and as a memory. "
             "Pass --kind knowledge or --kind memory to choose one. Nothing was deleted."
         )
     if knowledge and memory:
         print_error(
-            f"These ids are knowledge sources ({', '.join(sorted(knowledge))}) and memories "
-            f"({', '.join(sorted(memory))}). Delete each kind with its own --kind. Nothing was deleted."
+            f"These ids are knowledge sources ({_ids_text(sorted(knowledge))}) and memories "
+            f"({_ids_text(sorted(memory))}). Delete each kind with its own --kind. Nothing was deleted."
         )
     if not knowledge and not memory:
-        print_error(f"Nothing deleted: no knowledge source or memory has the id {', '.join(ids)}.")
+        print_error(f"Nothing deleted: no knowledge source or memory has the id {_ids_text(ids)}.")
     return "knowledge" if knowledge else "memory"
 
 
@@ -931,7 +949,7 @@ def do_delete(
     if result.get("success") is False:
         other = "knowledge" if kind == "memory" else "memory"
         print_error(
-            f"Nothing deleted: no matching {noun} for {', '.join(clean_ids)}. "
+            f"Nothing deleted: no matching {noun} for {_ids_text(clean_ids)}. "
             f"If it is a {'knowledge source' if other == 'knowledge' else 'memory'}, pass --kind {other}, "
             "or omit --kind to find it.",
             request_id=request_id,
@@ -960,7 +978,7 @@ def do_delete(
         ),
     )
     if partial:
-        detail = escape(", ".join(missed)) if missed else "the API did not say which ids"
+        detail = _ids_text(missed) if missed else "the API did not say which ids"
         # The partial result is on stdout; the error goes to stderr in the
         # output mode's own shape, request id included.
         print_error(f"Not found or not deleted: {detail}", request_id=request_id)

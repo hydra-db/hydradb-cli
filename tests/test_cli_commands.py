@@ -2247,6 +2247,22 @@ class TestErrorsCarryTheRequestId:
             "request_id": "rid-part",
         }
 
+    @pytest.mark.parametrize("mode", ["json", "human"])
+    def test_ids_with_brackets_reach_the_error_unchanged(self, mode):
+        _auth()
+        answer = {
+            "success": True,
+            "deleted_count": 1,
+            "results": [{"id": "a", "deleted": True}, {"id": "notes[draft]"}],
+        }
+        w = _wrapper(**{"context.delete": answer})
+        argv = ["delete", "a", "notes[draft]", "--kind", "knowledge", "-y"]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", *argv] if mode == "json" else argv, env=_WIDE)
+        assert result.exit_code == 1
+        err = json.loads(result.stderr)["error"] if mode == "json" else result.stderr
+        assert "notes[draft]" in err and "notes\\[draft]" not in err
+
     def test_failed_file_row_keeps_the_request_id(self, tmp_path, monkeypatch):
         from hydradb_cli.hydra import HydraDBClientError
 
