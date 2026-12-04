@@ -279,6 +279,34 @@ class TestCorruptConfig:
         monkeypatch.setenv(ENV_API_KEY, "env-key")
         assert get_api_key() == "env-key"
 
+    def test_every_env_override_skips_the_file(self, clean_config, monkeypatch):
+        from hydradb_cli.config import (
+            ENV_COLLECTION,
+            ENV_DATABASE,
+            ENV_GRAPH_COLLECTION,
+            get_collection,
+            get_database,
+            get_graph_collection,
+        )
+
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text("{")
+        for name, value in (
+            (ENV_API_KEY, "k"),
+            (ENV_DATABASE, "db"),
+            (ENV_COLLECTION, "c"),
+            (ENV_BASE_URL, "https://api.example.test"),
+            (ENV_GRAPH_COLLECTION, "g"),
+        ):
+            monkeypatch.setenv(name, value)
+        assert (get_api_key(), get_database(), get_collection(), get_base_url(), get_graph_collection()) == (
+            "k",
+            "db",
+            "c",
+            "https://api.example.test",
+            "g",
+        )
+
     def test_logout_removes_a_corrupt_file(self, clean_config):
         clean_config.parent.mkdir(parents=True, exist_ok=True)
         clean_config.write_text("not valid json{{{")

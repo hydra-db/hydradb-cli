@@ -514,6 +514,10 @@ class _Context(_Resource):
             ids=ids,
             type=kind,
         )
+        # A delete that removed nothing still answers HTTP 200, so no error
+        # carries its request id. Keep it here, outside the payload, whose
+        # documented `--output json` shape stays as it was.
+        self._w.last_request_id = _request_id_of(resp)
         return _unwrap(resp)
 
     def relations(
@@ -1014,6 +1018,9 @@ class HydraDB:
         self._token = token
         self._base_url = base_url or DEFAULT_BASE_URL
         self._timeout = timeout
+        # The request id of the last delete. Its no-op answer is HTTP 200, so
+        # no error carries the id; `hydradb delete` reads it from here.
+        self.last_request_id: str | None = None
         self.databases = _Databases(self)
         self.context = _Context(self)
         self.graph = _Graph(self)

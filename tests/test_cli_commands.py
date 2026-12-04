@@ -2097,6 +2097,17 @@ class TestReadsDefaultToBothKinds:
         assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge", "memory"]
         assert "Priya" in result.stdout
 
+    def test_relations_keep_knowledge_structural_links(self):
+        # A source with only `auxiliary_relations` (source -> comment links) has relations.
+        _auth()
+        answer = {"relations": [], "auxiliary_relations": [{"source": {"name": "doc"}, "target": {"name": "c1"}}]}
+        w = _wrapper(**{"context.relations": answer})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "relations", "kn-doc"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == answer
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge"]
+
     def test_relations_stop_at_knowledge_when_it_has_relations(self):
         _auth()
         rel = {"source": {"name": "Zephyr"}, "target": {"name": "billing"}, "relations": []}
@@ -2210,6 +2221,30 @@ class TestDeleteFindsTheKind:
 
 
 class TestErrorsCarryTheRequestId:
+    def test_noop_delete_prints_the_request_id(self):
+        # The API answers a delete that removed nothing with HTTP 200, so the id
+        # comes from the envelope the wrapper kept, not from an error.
+        _auth()
+        w = _wrapper(**{"context.delete": {"success": False, "deleted_count": 0}})
+        w.last_request_id = "rid-del"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "k", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stderr)["request_id"] == "rid-del"
+
+    def test_failed_file_row_keeps_the_request_id(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "blob").write_text("x")
+        w = _file_wrapper(side_effect={"blob": HydraDBClientError(413, "file too large", request_id="rid-up")})
+        with _patch_wrapper(w):
+            js = runner.invoke(app, ["-o", "json", "ingest", "blob"])
+            human = runner.invoke(app, ["ingest", "blob"], env=_WIDE)
+        assert json.loads(js.stdout)["results"][0]["request_id"] == "rid-up"
+        assert "request id: rid-up" in human.stdout
+
     def _failing(self):
         from hydradb_cli.hydra import HydraDBClientError
 

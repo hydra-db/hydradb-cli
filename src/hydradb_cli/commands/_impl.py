@@ -586,6 +586,8 @@ def do_ingest_knowledge_files(
                 if e.status_code in _FATAL_UPLOAD_STATUSES:
                     handle_api_error(e)
                 row.update(status="failed", error=_api_error_message(e), error_code=None)
+                if e.request_id:
+                    row["request_id"] = e.request_id
                 continue
             except httpx.RequestError as e:
                 handle_network_error(e)
@@ -629,6 +631,8 @@ def do_ingest_knowledge_files(
                     result_text = f"{item['action']}, {result_text}"
                 if item.get("error"):
                     result_text += f" [red]({escape(item['error'])})[/red]"
+                if item.get("request_id"):
+                    result_text += f" [dim]request id: {escape(item['request_id'])}[/dim]"
             table.add_row(escape(item["file"]), item.get("id") or "[dim]-[/dim]", result_text)
         ok = r["success_count"]
         border = "green" if ok == len(r["results"]) else "yellow" if ok else "red"
@@ -920,12 +924,17 @@ def do_delete(
     # matched — that is a no-op, not a success. Surface it as an error (non-zero
     # exit, and `{"success":false,"error":…}` in json mode) rather than claiming
     # a deletion that never happened.
+    # The API answers a no-op delete with HTTP 200, so no error carries the
+    # request id; the wrapper keeps it from the envelope.
+    request_id = getattr(wrapper, "last_request_id", None)
+    request_id = request_id if isinstance(request_id, str) else None
     if result.get("success") is False:
         other = "knowledge" if kind == "memory" else "memory"
         print_error(
             f"Nothing deleted: no matching {noun} for {', '.join(clean_ids)}. "
             f"If it is a {'knowledge source' if other == 'knowledge' else 'memory'}, pass --kind {other}, "
-            "or omit --kind to find it."
+            "or omit --kind to find it.",
+            request_id=request_id,
         )
 
     # The API also answers success:true when only SOME ids matched. The truth is
@@ -953,6 +962,8 @@ def do_delete(
     if partial:
         detail = escape(", ".join(missed)) if missed else "the API did not say which ids"
         err_console.print(f"  [hydra.error]\u2717[/hydra.error] Not found or not deleted: {detail}")
+        if request_id:
+            err_console.print(f"    [dim]request id: {escape(request_id)}[/dim]", soft_wrap=True)
         raise typer.Exit(code=1)
 
 
@@ -991,7 +1002,8 @@ def do_relations(
     # id has no knowledge relations: an id is a knowledge source or a memory.
     if kind == "all":
         result = fetch("knowledge")
-        if not (isinstance(result, dict) and result.get("relations")):
+        # `auxiliary_relations` (structural links, such as source -> comment) count too.
+        if not (isinstance(result, dict) and (result.get("relations") or result.get("auxiliary_relations"))):
             result = fetch("memory")
     else:
         result = fetch(kind)

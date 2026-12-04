@@ -133,14 +133,21 @@ def get_database() -> str | None:
     Reads the canonical config-file key ``database`` first, then the deprecated
     ``tenant_id`` key for back-compat with existing config files.
     """
+    # Environment first: a set variable must not need a readable config file.
+    env = _env(ENV_DATABASE)
+    if env:
+        return env
     file_cfg = _read_config_file()
-    return _env(ENV_DATABASE) or file_cfg.get("database") or file_cfg.get("tenant_id")
+    return file_cfg.get("database") or file_cfg.get("tenant_id")
 
 
 def get_collection() -> str | None:
     """Get default collection (canonical name for the sub-tenant scope)."""
+    env = _env(ENV_COLLECTION)
+    if env:
+        return env
     file_cfg = _read_config_file()
-    return _env(ENV_COLLECTION) or file_cfg.get("collection") or file_cfg.get("sub_tenant_id")
+    return file_cfg.get("collection") or file_cfg.get("sub_tenant_id")
 
 
 def get_graph_collection() -> str:
@@ -151,8 +158,10 @@ def get_graph_collection() -> str:
     nothing to a graph, so inheriting it would silently point Cypher at a
     collection the user never chose.
     """
-    file_cfg = _read_config_file()
-    return _env(ENV_GRAPH_COLLECTION) or file_cfg.get("graph_collection") or DEFAULT_GRAPH_COLLECTION
+    env = _env(ENV_GRAPH_COLLECTION)
+    if env:
+        return env
+    return _read_config_file().get("graph_collection") or DEFAULT_GRAPH_COLLECTION
 
 
 # Historical names kept as thin aliases so existing call sites keep working.
