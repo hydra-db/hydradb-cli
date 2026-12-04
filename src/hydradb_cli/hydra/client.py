@@ -154,8 +154,14 @@ def _split_body(fn: Callable[..., Any], body: dict[str, Any]) -> tuple[dict[str,
         return dict(body), {}
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
         return dict(body), {}
-    named = {k: v for k, v in body.items() if k in params}
-    extra = {k: v for k, v in body.items() if k not in params}
+    # Only keyword-only parameters are body fields. A path parameter (``id``) is
+    # positional, and ``request_options`` is the wrapper's own; a body field
+    # with either name stays a body field.
+    fields = {
+        name for name, p in params.items() if p.kind is inspect.Parameter.KEYWORD_ONLY and name != "request_options"
+    }
+    named = {k: v for k, v in body.items() if k in fields}
+    extra = {k: v for k, v in body.items() if k not in fields}
     return named, extra
 
 

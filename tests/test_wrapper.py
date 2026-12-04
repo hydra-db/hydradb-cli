@@ -616,11 +616,31 @@ class TestRotateCredentialsSdkRename:
         # ``...`` is the SDK's OMIT value: the field is left out of the body.
         assert seen["called"] == (..., {"access_token": "x"})
 
+    def test_credential_fields_named_like_call_arguments_stay_in_the_body(self):
+        """A credentials object may hold ``id`` or ``request_options``. On 2.1.8
+        those are the path argument and the transport options, not body fields."""
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, id, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (id, refresh_token, request_options)
+                return {}
+
+        creds = {"refresh_token": "r", "id": "acct-1", "request_options": "x"}
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
+        cid, refresh_token, request_options = seen["called"]
+        assert (cid, refresh_token) == ("c1", "r")
+        assert request_options["additional_body_parameters"] == {"id": "acct-1", "request_options": "x"}
+
     def test_installed_sdk_sends_the_credentials_as_the_body(self):
         captured = {}
         w = _wrapper_with_response({}, captured=captured)
-        w.connectors.rotate_credentials("c1", credentials={"refresh_token": "r", "client_id": "i"})
-        assert json.loads(captured["request"].content) == {"refresh_token": "r", "client_id": "i"}
+        creds = {"refresh_token": "r", "client_id": "i", "id": "acct-1", "request_options": "x"}
+        w.connectors.rotate_credentials("c1", credentials=creds)
+        assert captured["request"].url.path.endswith("/connectors/c1/credentials")
+        assert json.loads(captured["request"].content) == creds
 
 
 class TestSdkRangeCompat:
