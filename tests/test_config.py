@@ -258,6 +258,14 @@ class TestCorruptConfig:
         assert str(clean_config) in "".join(err.split())
         assert problem in " ".join(err.split()) and "hydradb logout" in err
 
+    def test_file_that_is_not_utf8_is_an_error_and_is_kept(self, clean_config, capsys):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_bytes(b'{"api_key": "\xff\xfe"}')
+        with pytest.raises(typer.Exit):
+            save_config(database="db1")
+        assert "is not UTF-8 text" in " ".join(capsys.readouterr().err.split())
+        assert clean_config.read_bytes() == b'{"api_key": "\xff\xfe"}'
+
     def test_unreadable_file_is_an_error(self, clean_config, capsys):
         clean_config.mkdir(parents=True)  # a directory: exists, but read_text raises OSError
         with pytest.raises(typer.Exit):

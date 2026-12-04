@@ -961,10 +961,9 @@ def do_delete(
     )
     if partial:
         detail = escape(", ".join(missed)) if missed else "the API did not say which ids"
-        err_console.print(f"  [hydra.error]\u2717[/hydra.error] Not found or not deleted: {detail}")
-        if request_id:
-            err_console.print(f"    [dim]request id: {escape(request_id)}[/dim]", soft_wrap=True)
-        raise typer.Exit(code=1)
+        # The partial result is on stdout; the error goes to stderr in the
+        # output mode's own shape, request id included.
+        print_error(f"Not found or not deleted: {detail}", request_id=request_id)
 
 
 # ── relations ────────────────────────────────────────────────────────────────

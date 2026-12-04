@@ -100,6 +100,8 @@ def _read_config_file() -> dict:
         data = json.loads(CONFIG_FILE.read_text())
     except json.JSONDecodeError as e:
         _config_file_error(f"is not valid JSON ({e})")
+    except UnicodeError as e:
+        _config_file_error(f"is not UTF-8 text ({e.reason})")
     except OSError as e:
         _config_file_error(f"cannot be read ({e.strerror or e})")
     if not isinstance(data, dict):

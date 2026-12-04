@@ -2232,6 +2232,21 @@ class TestErrorsCarryTheRequestId:
         assert result.exit_code == 1
         assert json.loads(result.stderr)["request_id"] == "rid-del"
 
+    def test_partial_delete_json_error_has_the_request_id(self):
+        _auth()
+        answer = {"success": True, "deleted_count": 1, "results": [{"id": "a", "deleted": True}, {"id": "b"}]}
+        w = _wrapper(**{"context.delete": answer})
+        w.last_request_id = "rid-part"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "a", "b", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == answer
+        assert json.loads(result.stderr) == {
+            "success": False,
+            "error": "Not found or not deleted: b",
+            "request_id": "rid-part",
+        }
+
     def test_failed_file_row_keeps_the_request_id(self, tmp_path, monkeypatch):
         from hydradb_cli.hydra import HydraDBClientError
 
