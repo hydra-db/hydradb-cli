@@ -868,15 +868,14 @@ def _ids_text(ids) -> str:
     return joined if get_output_format() == "json" else escape(joined)
 
 
-def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> str | None:
+def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> str:
     """The one corpus that holds ``ids``, for a delete without --kind.
 
     ``ingest`` picks the kind from the input (text is a memory, a file is
     knowledge), so ``delete`` finds it from the ids instead of guessing one
-    default for both. An id stored as both kinds, or ids split across the two,
-    stop with nothing deleted, because the API's ``type=all`` delete would
-    remove both copies. ``None`` means neither listing has the ids: the list
-    shows an item only once it is indexed, so a just-ingested item is missing.
+    default for both. It deletes only what it can place: an id stored as both
+    kinds, or ids split across the two, stop with nothing deleted, because the
+    API's ``type=all`` delete would remove both copies.
     """
     found: dict[str, set[str]] = {}
     wanted = set(ids)
@@ -910,7 +909,11 @@ def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: s
             f"({_ids_text(sorted(memory))}). Delete each kind with its own --kind. Nothing was deleted."
         )
     if not knowledge and not memory:
-        return None
+        # The lookup lists indexed items only; one still being ingested may be missing.
+        print_error(
+            f"Nothing deleted: no knowledge source or memory has the id {_ids_text(ids)}. "
+            "An item that is still being ingested may not be listed yet: pass --kind to delete it anyway."
+        )
     return "knowledge" if knowledge else "memory"
 
 
@@ -930,18 +933,13 @@ def do_delete(
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
-    explicit = kind is not None
-    found = None if explicit else _kind_holding(wrapper, clean_ids, tid, stid)
-    # Neither listing has the ids (not indexed yet, or not there): try each
-    # kind in turn and stop at the first delete that removes something.
-    kinds = [kind] if explicit else [found] if found else ["knowledge", "memory"]
-    for kind in kinds:
-        result = _execute(
-            "Deleting...",
-            lambda kind=kind: wrapper.context.delete(ids=clean_ids, kind=kind, database=tid, collection=stid),
-        )
-        if result.get("success") is not False:
-            break
+    if kind is None:
+        kind = _kind_holding(wrapper, clean_ids, tid, stid)
+
+    result = _execute(
+        "Deleting...",
+        lambda: wrapper.context.delete(ids=clean_ids, kind=kind, database=tid, collection=stid),
+    )
 
     noun = "memories" if kind == "memory" else "knowledge source(s)"
     # v2 returns HTTP 200 with {success:false, deleted_count:0} when nothing
@@ -952,11 +950,6 @@ def do_delete(
     # request id; the wrapper keeps it from the envelope.
     request_id = getattr(wrapper, "last_request_id", None)
     request_id = request_id if isinstance(request_id, str) else None
-    if result.get("success") is False and not explicit:
-        print_error(
-            f"Nothing deleted: no knowledge source or memory has the id {_ids_text(clean_ids)}.",
-            request_id=request_id,
-        )
     if result.get("success") is False:
         other = "knowledge" if kind == "memory" else "memory"
         print_error(

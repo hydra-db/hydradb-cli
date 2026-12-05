@@ -2182,45 +2182,15 @@ class TestDeleteFindsTheKind:
         assert "Delete each kind with its own --kind" in result.output
         w.context.delete.assert_not_called()
 
-    def test_an_unknown_id_tries_each_kind_and_deletes_nothing(self):
+    def test_an_unknown_id_deletes_nothing(self):
         _auth()
         w = _listing()
-        w.context.delete.return_value = {"success": False, "deleted_count": 0}
-        w.last_request_id = "rid-ghost"
         with _patch_wrapper(w):
             result = runner.invoke(app, ["-o", "json", "delete", "ghost", "-y"])
         assert result.exit_code == 1
-        assert json.loads(result.stderr) == {
-            "success": False,
-            "error": "Nothing deleted: no knowledge source or memory has the id ghost.",
-            "request_id": "rid-ghost",
-        }
-        assert [c.kwargs["kind"] for c in w.context.delete.call_args_list] == ["knowledge", "memory"]
-
-    def test_an_unlisted_memory_is_still_deleted(self):
-        # The list shows an item only once it is indexed. A memory deleted right
-        # after `ingest` is not listed yet; the knowledge delete is a no-op, the
-        # memory delete removes it.
-        _auth()
-        w = _listing()
-        w.context.delete.side_effect = lambda **kw: (
-            {"success": True, "deleted_count": 1, "results": [{"id": "fresh", "deleted": True}]}
-            if kw["kind"] == "memory"
-            else {"success": False, "deleted_count": 0}
-        )
-        with _patch_wrapper(w):
-            result = runner.invoke(app, ["delete", "fresh", "-y"], env=_WIDE)
-        assert result.exit_code == 0, result.output
-        assert "Deleted 1 memories" in result.stdout
-        assert [c.kwargs["kind"] for c in w.context.delete.call_args_list] == ["knowledge", "memory"]
-
-    def test_an_unlisted_knowledge_source_stops_after_one_delete(self):
-        _auth()
-        w = _listing()
-        with _patch_wrapper(w):
-            result = runner.invoke(app, ["delete", "fresh", "-y"], env=_WIDE)
-        assert result.exit_code == 0, result.output
-        assert [c.kwargs["kind"] for c in w.context.delete.call_args_list] == ["knowledge"]
+        error = json.loads(result.stderr)["error"]
+        assert "no knowledge source or memory has the id ghost" in error and "pass --kind" in error
+        w.context.delete.assert_not_called()
 
     def test_more_than_100_ids_are_looked_up_in_pages(self):
         _auth()
