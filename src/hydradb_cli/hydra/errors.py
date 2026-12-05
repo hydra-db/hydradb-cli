@@ -20,14 +20,36 @@ class HydraDBClientError(Exception):
     """Raised when a HydraDB API call fails.
 
     ``status_code`` is the HTTP status (or ``0`` for network/transport errors);
-    ``detail`` is a human-readable message. This is the single error type the
+    ``detail`` is a human-readable message; ``request_id`` is the id the API
+    gave the failed request (``x-request-id`` / ``meta.request_id``), or
+    ``None`` when no response came back. This is the single error type the
     CLI commands catch — SDK exception types never leak past the wrapper.
     """
 
-    def __init__(self, status_code: int, detail: str):
+    def __init__(self, status_code: int, detail: str, request_id: str | None = None):
         self.status_code = status_code
         self.detail = detail
+        self.request_id = request_id
         super().__init__(f"HTTP {status_code}: {detail}")
+
+
+def request_id_from(headers: Any = None, body: Any = None) -> str | None:
+    """The request id of a failed response: the ``x-request-id`` header, else ``meta.request_id`` in the body.
+
+    Support needs this id to find the request, so an error that drops it
+    leaves the user with nothing to quote.
+    """
+    if headers:
+        for key, value in dict(headers).items():
+            if str(key).lower() == "x-request-id" and value:
+                return str(value)
+    meta = getattr(body, "meta", None)
+    if meta is None and isinstance(body, dict):
+        meta = body.get("meta")
+    rid = getattr(meta, "request_id", None)
+    if rid is None and isinstance(meta, dict):
+        rid = meta.get("request_id")
+    return rid if isinstance(rid, str) and rid else None
 
 
 def _stringify_body(body: Any) -> str:
@@ -65,10 +87,14 @@ def translate_sdk_error(exc: Exception) -> HydraDBClientError:
     """
     if isinstance(exc, ParsingError):
         status = exc.status_code or 0
-        return HydraDBClientError(status, _stringify_body(exc.body) or "The server returned an unexpected response.")
+        return HydraDBClientError(
+            status,
+            _stringify_body(exc.body) or "The server returned an unexpected response.",
+            request_id_from(getattr(exc, "headers", None), exc.body),
+        )
     if isinstance(exc, ApiError):
         status = exc.status_code or 0
-        return HydraDBClientError(status, _stringify_body(exc.body) or str(exc))
+        return HydraDBClientError(status, _stringify_body(exc.body) or str(exc), request_id_from(exc.headers, exc.body))
     if isinstance(exc, httpx.ConnectError):
         return HydraDBClientError(0, "Could not connect to the HydraDB API. Check your network and base URL.")
     if isinstance(exc, httpx.ConnectTimeout):
