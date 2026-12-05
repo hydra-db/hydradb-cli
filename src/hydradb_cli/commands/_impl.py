@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import mimetypes
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -749,7 +751,9 @@ def do_list(
             title = item.get("title") or item.get("memory_content") or item.get("content") or item.get("text") or ""
             title = title[:100] + "..." if len(title) > 100 else title
             rows.append([str(i), sid, title, item.get("type", "")])
-        table = make_table("#", "ID", "Title", "Type", rows=rows, title=f"Found {len(items)} item(s)")
+        table = make_table(
+            "#", "ID", "Title", "Type", rows=rows, title=f"Found {len(items)} item(s)", keep_whole=("#", "ID", "Type")
+        )
 
         parts: list[Any] = [table]
         footer_parts = []
@@ -853,7 +857,7 @@ def do_delete(
         lambda: wrapper.context.delete(ids=clean_ids, kind=kind, database=tid, collection=stid),
     )
 
-    noun = "memory" if kind == "memory" else "knowledge source(s)"
+    noun = "memories" if kind == "memory" else "knowledge source(s)"
     # v2 returns HTTP 200 with {success:false, deleted_count:0} when nothing
     # matched — that is a no-op, not a success. Surface it as an error (non-zero
     # exit, and `{"success":false,"error":…}` in json mode) rather than claiming
@@ -861,9 +865,32 @@ def do_delete(
     if result.get("success") is False:
         print_error(f"Nothing deleted: no matching {noun} for {', '.join(clean_ids)}.")
 
+    # The API also answers success:true when only SOME ids matched. The truth is
+    # per id in `results`, so count from there, not from the ids that were sent.
+    per_id = [r for r in (result.get("results") or []) if isinstance(r, dict) and r.get("id")]
+    if per_id:
+        missed = [r["id"] for r in per_id if r.get("deleted") is not True]
+        deleted = len(per_id) - len(missed)
+    else:
+        missed = []
+        count = result.get("deleted_count")
+        deleted = count if isinstance(count, int) else len(clean_ids)
+    # Without per-id results a short count is still a partial delete.
+    partial = bool(missed) or deleted < len(clean_ids)
+
     print_result(
-        result, lambda r: f"[green]✓[/green] Deleted {len(clean_ids)} {noun} from database [bold]{tid}[/bold]."
+        result,
+        lambda r: (
+            f"[green]✓[/green] Deleted {deleted} {noun} from database [bold]{escape(tid)}[/bold]."
+            if not partial
+            else f"[yellow]![/yellow] Deleted {deleted} of {len(clean_ids)} {noun} from database "
+            f"[bold]{escape(tid)}[/bold]."
+        ),
     )
+    if partial:
+        detail = escape(", ".join(missed)) if missed else "the API did not say which ids"
+        err_console.print(f"  [hydra.error]\u2717[/hydra.error] Not found or not deleted: {detail}")
+        raise typer.Exit(code=1)
 
 
 # ── relations ────────────────────────────────────────────────────────────────
@@ -1044,9 +1071,11 @@ def do_ingestion_status(
             title=f"Processing status for {len(clean_ids)} source(s)",
             title_style="bold",
         )
-        table.add_column("Source ID")
-        table.add_column("Status")
         statuses = r.get("statuses", r.get("results", []))
+        ids = [str(i.get("file_id") or i.get("id") or "") for i in statuses] if isinstance(statuses, list) else []
+        id_width = max((len(i) for i in ids), default=0)
+        table.add_column("Source ID", no_wrap=True, min_width=max(id_width, len("Source ID")))
+        table.add_column("Status")
         if isinstance(statuses, list):
             for item in statuses:
                 fid = item.get("file_id") or item.get("id", "unknown")
@@ -1163,16 +1192,53 @@ def do_database_stats(tenant_id: str | None = None) -> None:
     print_result(result, fmt)
 
 
-def do_database_readiness(tenant_id: str | None = None) -> None:
+def _ready(r: Any) -> bool:
+    infra = r.get("infra") if isinstance(r, dict) else None
+    return isinstance(infra, dict) and infra.get("ready_for_ingestion") is True
+
+
+# Exit code for "the database answered, and it is not ready". Distinct from 1
+# (an error) so a script can tell "wait longer" from "something is wrong".
+EXIT_NOT_READY = 3
+
+
+def do_database_readiness(
+    tenant_id: str | None = None, *, wait: bool = False, timeout: float = 300.0, interval: float = 5.0
+) -> None:
     tid = require_tenant_id(tenant_id)
+    if not (math.isfinite(timeout) and timeout > 0):
+        print_error(f"--timeout must be a positive number of seconds, got {timeout:g}.")
     wrapper = get_wrapper()
+    # The budget starts before the first request, and no request starts after
+    # it runs out. A request already in flight can still take up to
+    # HYDRADB_TIMEOUT_SECONDS; that is the per-request limit, set separately.
+    deadline = time.monotonic() + timeout
     result = _execute("Checking readiness...", lambda: wrapper.databases.readiness(database=tid))
+    if wait and not _ready(result):
+        with spinner(f"Waiting for '{tid}' to be ready (up to {timeout:g}s)..."):
+            while not _ready(result):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                # When the next interval would reach the deadline, poll once more
+                # shortly before it instead of sleeping the budget away.
+                final = remaining <= interval
+                time.sleep(remaining - min(1.0, remaining / 2) if final else interval)
+                if time.monotonic() >= deadline:
+                    break  # the sleep overran the budget: start no request after it
+                try:
+                    result = wrapper.databases.readiness(database=tid)
+                except HydraDBClientError as e:
+                    handle_api_error(e)
+                except httpx.RequestError as e:
+                    handle_network_error(e)
+                if final:
+                    break
 
     def fmt(r: dict):
         infra = r.get("infra") or {}
-        ready = infra.get("ready_for_ingestion") if isinstance(infra, dict) else None
         pairs = [(k, str(v)) for k, v in (infra.items() if isinstance(infra, dict) else [])]
-        header = "[green]ready[/green]" if ready else "[yellow]not ready[/yellow]"
+        header = "[green]ready[/green]" if _ready(r) else "[yellow]not ready[/yellow]"
         return Panel(
             make_kv_table(pairs) if pairs else header,
             title=f"[bold cyan]/// Readiness: {tid} — {header}[/bold cyan]",
@@ -1181,6 +1247,10 @@ def do_database_readiness(tenant_id: str | None = None) -> None:
         )
 
     print_result(result, fmt)
+    if not _ready(result):
+        why = f"at the last check within the {timeout:g}s --timeout" if wait else "yet; pass --wait to wait for it"
+        err_console.print(f"  [hydra.warning]![/hydra.warning] Database '{escape(tid)}' is not ready {why}.")
+        raise typer.Exit(code=EXIT_NOT_READY)
 
 
 def do_database_monitor(tenant_id: str | None = None) -> None:

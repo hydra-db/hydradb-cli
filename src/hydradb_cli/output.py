@@ -90,9 +90,13 @@ def print_warning(message: str) -> None:
 
 
 def print_error(message: str, exit_code: int = 1) -> None:
-    """Print an error message and exit."""
+    """Print an error message to stderr and exit.
+
+    In json mode the error is a JSON object, still on stderr, so stdout only
+    ever carries a result and ``hydradb -o json ... | jq`` never parses an error.
+    """
     if _output_format == "json":
-        typer.echo(json.dumps({"success": False, "error": message}))
+        typer.echo(json.dumps({"success": False, "error": message}), err=True)
     else:
         err_console.print(f"  [hydra.error]\u2717 Error:[/hydra.error] {message}")
     raise typer.Exit(code=exit_code)
@@ -145,6 +149,7 @@ def make_table(
     rows: list[list[str]],
     title: str | None = None,
     border_style: str = "dim",
+    keep_whole: tuple[str, ...] = (),
 ) -> Table:
     """Build a Rich Table without printing it — callers compose into panels etc.
 
@@ -153,6 +158,10 @@ def make_table(
     "[draft] Q3 plan" would otherwise be read as a style tag and vanish from
     the output. Callers that want styled text use a Panel or a plain string;
     `make_kv_table` deliberately keeps markup, and its callers rely on it.
+
+    Columns named in ``keep_whole`` are never wrapped or cut: an id the user has
+    to copy into another command is useless with a "…" in it. On a narrow
+    terminal the other columns wrap instead.
     """
     table = Table(
         show_header=True,
@@ -163,8 +172,12 @@ def make_table(
         title=title,
         title_style="bold",
     )
-    for col in columns:
-        table.add_column(col)
+    for i, col in enumerate(columns):
+        if col in keep_whole:
+            width = max([len(col), *(len(str(row[i])) for row in rows)])
+            table.add_column(col, no_wrap=True, min_width=width)
+        else:
+            table.add_column(col)
     for row in rows:
         table.add_row(*[escape(str(c)) for c in row])
     return table

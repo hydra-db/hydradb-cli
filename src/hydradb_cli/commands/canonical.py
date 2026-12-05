@@ -501,10 +501,15 @@ def database_readiness(
     tenant_id_arg: str | None = typer.Argument(None, metavar="DATABASE", help="Database. Uses default if omitted."),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if omitted."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
+    wait: bool = typer.Option(False, "--wait", help="Wait until the database is ready instead of checking once."),
+    timeout: float = typer.Option(300.0, "--timeout", help="With --wait: give up after this many seconds."),
 ) -> None:
-    """Check whether a database is provisioned and ready for ingestion."""
+    """Check whether a database is provisioned and ready for ingestion.
+
+    Exits 0 when ready and 3 when not ready (after --timeout with --wait).
+    """
     db, _ = resolve_scope_flags(database, None, tenant_id, None)
-    _impl.do_database_readiness(db or tenant_id_arg)
+    _impl.do_database_readiness(db or tenant_id_arg, wait=wait, timeout=timeout)
 
 
 @database_app.command("monitor")

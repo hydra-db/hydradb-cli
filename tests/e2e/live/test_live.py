@@ -227,7 +227,7 @@ def test_inspect_alias_fetch_content(world: World):
 @scenario("inspect.missing", "inspect")
 def test_inspect_missing(world: World):
     run = _refused(world.cli_json("inspect", MISSING_ID), MISSING_ID)
-    assert run.json()["success"] is False
+    assert run.error_json()["success"] is False
 
 
 # ── query and feedback ───────────────────────────────────────────────────────
@@ -370,7 +370,7 @@ def test_delete_alias_memories_delete(world: World):
 @scenario("delete.missing", "delete")
 def test_delete_missing(world: World):
     run = _refused(world.cli_json("delete", MISSING_ID, "-y"), "nothing deleted")
-    assert run.json()["success"] is False
+    assert run.error_json()["success"] is False
 
 
 # ── databases ────────────────────────────────────────────────────────────────
@@ -385,8 +385,11 @@ def test_database_lifecycle(world: World):
     name = world.lifecycle_databases["canonical"]
     created = _ok(world.seeds["lifecycle.canonical"]).json()
     assert created["database"] == name and created["status"] == "accepted"
-    readiness = _ok(world.cli_json("database", "readiness", name, database=None)).json()
-    assert readiness["database"] == name and "ready_for_ingestion" in readiness["infra"]
+    # A database this new may still be provisioning: readiness exits 3 then (OSS-110).
+    run = world.cli_json("database", "readiness", name, database=None)
+    readiness = run.json()
+    assert readiness["database"] == name and "ready_for_ingestion" in readiness["infra"], run.describe()
+    assert run.code == (0 if readiness["infra"]["ready_for_ingestion"] is True else 3), run.describe()
     assert name in _database_names(world)
     deleted = _ok(world.cli_json("database", "delete", name, "-y", database=None)).json()
     assert deleted["database"] == name and deleted["status"] == "deletion_scheduled"
@@ -463,7 +466,7 @@ def test_database_delete_collection(world: World):
         if after.code != 0:
             break
         time.sleep(5)
-    assert after.code != 0 and after.json()["success"] is False, after.describe()
+    assert after.code != 0 and after.error_json()["success"] is False, after.describe()
 
 
 # ── graph (BYOG) ─────────────────────────────────────────────────────────────
@@ -606,7 +609,7 @@ def test_connector_command_against_missing_connector(world: World, name, argv, s
         _refused(run, "not found" if name != "create" else "e2e-missing-provider")
         assert "xoxb-e2e" not in run.output
         if mode == "json":
-            assert run.json()["success"] is False
+            assert run.error_json()["success"] is False
 
 
 # ── auth, config, doctor ─────────────────────────────────────────────────────
@@ -669,7 +672,7 @@ def test_auth_bad_key(world: World):
         run = world.cli(*args, env={"HYDRADB_API_KEY": bad})
         _refused(run, "Authentication failed")
         assert bad not in run.output
-    assert world.cli("-o", "json", "list", env={"HYDRADB_API_KEY": bad}).json()["success"] is False
+    assert world.cli("-o", "json", "list", env={"HYDRADB_API_KEY": bad}).error_json()["success"] is False
 
 
 @scenario("doctor", "doctor")
@@ -724,4 +727,4 @@ def test_burst_inspect(world: World):
             body = run.json()
             assert body["id"] == sid and _stored_text(body) == expected[sid]
         else:
-            assert "Rate limited" in run.json()["error"], run.describe()
+            assert "Rate limited" in run.error_json()["error"], run.describe()

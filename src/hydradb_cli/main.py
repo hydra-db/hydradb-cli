@@ -25,7 +25,10 @@ Every legacy command (tenant, memories, knowledge, recall, fetch, whoami)
 remains available as a deprecated alias.
 """
 
+from typing import Any
+
 import typer
+from typer.core import TyperGroup
 
 from hydradb_cli import __version__
 from hydradb_cli.commands import (
@@ -42,7 +45,74 @@ from hydradb_cli.commands import (
 )
 from hydradb_cli.output import console, set_output_format
 
+_OUTPUT_FLAGS = ("-o", "--output")
+_OUTPUT_VALUES = ("human", "json")
+
+
+# Typer vendors Click from 0.26 on and depends on it before that, so the
+# command tree is read by duck typing instead of importing either.
+
+
+def _takes_value(command: Any, ctx: Any, token: str) -> bool:
+    """True when ``token`` is an option of ``command`` that reads the next argument as its value."""
+    for param in command.get_params(ctx):
+        if getattr(param, "param_type_name", "") == "option" and token in (*param.opts, *param.secondary_opts):
+            return not param.is_flag and not param.count
+    return False
+
+
+def hoist_output_flag(args: list[str], root: Any, ctx: Any) -> list[str]:
+    """Move ``-o/--output <human|json>`` from anywhere in ``args`` to the front.
+
+    ``--output`` is a root option, so Click only reads it before the command
+    name, and ``hydradb list -o json`` failed with "No such option: -o".
+    gh, kubectl and aws take global flags anywhere, and agents write them that
+    way first.
+
+    The walk follows the command tree the way Click will parse it, so a token
+    that is the VALUE of another option (``--text -ojson``, ``--title -o``) is
+    never taken. Nothing after ``--`` is touched, and only a flag with a valid
+    format is moved.
+    """
+    hoisted: list[str] = []
+    rest: list[str] = []
+    command = root
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            rest.extend(args[i:])
+            break
+        if arg in _OUTPUT_FLAGS and i + 1 < len(args) and args[i + 1] in _OUTPUT_VALUES:
+            hoisted += [arg, args[i + 1]]
+            i += 2
+            continue
+        if any(arg == f"{flag}{sep}{v}" for flag, sep in (("--output", "="), ("-o", "")) for v in _OUTPUT_VALUES):
+            hoisted.append(arg)
+            i += 1
+            continue
+        rest.append(arg)
+        if arg.startswith("-") and "=" not in arg and _takes_value(command, ctx, arg) and i + 1 < len(args):
+            rest.append(args[i + 1])  # this option's value, whatever it looks like
+            i += 2
+            continue
+        if not arg.startswith("-") and hasattr(command, "get_command"):
+            sub = command.get_command(ctx, arg)
+            if sub is not None:
+                command = sub
+        i += 1
+    return hoisted + rest
+
+
+class _OutputAnywhereGroup(TyperGroup):
+    """The root group: accepts ``-o/--output`` after the subcommand as well."""
+
+    def parse_args(self, ctx, args):  # type: ignore[no-untyped-def]
+        return super().parse_args(ctx, hoist_output_flag(list(args), self, ctx))
+
+
 app = typer.Typer(
+    cls=_OutputAnywhereGroup,
     name="hydradb",
     help=(
         "[bold cyan]///[/bold cyan] HydraDB CLI\n\n"

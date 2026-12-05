@@ -67,6 +67,10 @@ class Run:
     def json(self) -> Any:
         return json.loads(self.stdout)
 
+    def error_json(self) -> Any:
+        """The ``-o json`` error object, which goes to stderr like every error."""
+        return json.loads(self.stderr)
+
     def describe(self) -> str:
         return f"hydradb {' '.join(self.args)} -> exit {self.code}\nstdout: {self.stdout[-2000:]}\nstderr: {self.stderr[-2000:]}"
 
