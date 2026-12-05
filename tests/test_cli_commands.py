@@ -2192,6 +2192,17 @@ class TestDeleteFindsTheKind:
         assert "no knowledge source or memory has the id ghost" in error and "pass --kind" in error
         w.context.delete.assert_not_called()
 
+    def test_unlisted_ids_send_no_delete(self):
+        # Ids not listed yet (not indexed) may be one kind, both kinds, or split
+        # across kinds. Nothing can tell which, so no DELETE is sent for them.
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "k-new", "m-new", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "pass --kind" in result.output
+        w.context.delete.assert_not_called()
+
     def test_more_than_100_ids_are_looked_up_in_pages(self):
         _auth()
         ids = [f"m{i}" for i in range(150)]
