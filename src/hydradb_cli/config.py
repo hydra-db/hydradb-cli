@@ -192,18 +192,24 @@ def clear_config() -> None:
         CONFIG_FILE.unlink()
 
 
+def database_env_vars() -> list[str]:
+    """Names of the environment variables that set a database, in precedence order.
+
+    Follows the same order as :func:`get_database`: the canonical name first,
+    then its deprecated aliases. An empty value does not count. The first name
+    is the one that wins; the others take over if it is unset.
+    """
+    return [name for name in (ENV_DATABASE, *_DEPRECATED_ENV_ALIASES.get(ENV_DATABASE, [])) if os.environ.get(name)]
+
+
 def database_env_var() -> str | None:
     """Name of the environment variable that sets the database, or ``None``.
 
-    Follows the same order as :func:`get_database`: the canonical name first,
-    then its deprecated aliases, and an empty value does not count. ``doctor``
-    and ``login`` use it to tell the user which variable to unset when it
-    overrides the database saved in the config file.
+    ``doctor`` and ``login`` use it to tell the user which variable overrides
+    the database saved in the config file.
     """
-    for name in (ENV_DATABASE, *_DEPRECATED_ENV_ALIASES.get(ENV_DATABASE, [])):
-        if os.environ.get(name):
-            return name
-    return None
+    names = database_env_vars()
+    return names[0] if names else None
 
 
 def get_full_config() -> dict:

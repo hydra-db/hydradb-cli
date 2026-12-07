@@ -1626,6 +1626,33 @@ class TestAuthAndConfig:
         assert result.exit_code == 0
         assert "HYDRA_DB_TENANT_ID=sg-db" in _flat(result.stdout)
 
+    def test_login_warning_names_every_variable_to_unset(self, monkeypatch):
+        """Unsetting only HYDRADB_DATABASE would let HYDRA_DB_TENANT_ID win next."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "prod")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "prod")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        warning = json.loads(result.stdout)["database_warning"]
+        assert "HYDRADB_DATABASE=prod" in warning
+        assert "unset HYDRADB_DATABASE and HYDRA_DB_TENANT_ID" in warning
+
+    def test_login_warning_skips_alias_that_already_matches(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "prod")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-fin")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        warning = json.loads(result.stdout)["database_warning"]
+        assert "unset HYDRADB_DATABASE or pass --database" in warning
+        assert "HYDRA_DB_TENANT_ID" not in warning
+
+    def test_login_no_warning_when_winning_env_matches(self, monkeypatch):
+        """The alias differs, but the canonical name wins and matches: nothing to warn."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-fin")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "prod")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
     def test_login_json_carries_override_warning(self, monkeypatch):
         monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
         result = self._login("--output", "json")

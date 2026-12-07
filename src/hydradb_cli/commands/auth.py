@@ -8,7 +8,7 @@ from rich.panel import Panel
 
 from hydradb_cli.config import (
     clear_config,
-    database_env_var,
+    database_env_vars,
     get_full_config,
     save_config,
 )
@@ -89,12 +89,15 @@ def login(
     # An env var beats the config file, so the database saved above is not the
     # one commands will use. Say so, or `ingest` writes to the other database.
     database_warning: str | None = None
-    env_var = database_env_var()
-    if tid and env_var and os.environ[env_var] != tid:
-        env_value = os.environ[env_var]
+    env_vars = database_env_vars()
+    if tid and env_vars and os.environ[env_vars[0]] != tid:
+        env_value = os.environ[env_vars[0]]
+        # Name every variable that would still win after the first is unset:
+        # with HYDRADB_DATABASE gone, HYDRA_DB_TENANT_ID takes over.
+        to_unset = " and ".join(name for name in env_vars if os.environ[name] != tid)
         database_warning = (
-            f"{env_var}={env_value} is set in your environment and overrides this database, "
-            f"so commands will use '{env_value}'. To use '{tid}', unset {env_var} "
+            f"{env_vars[0]}={env_value} is set in your environment and overrides this database, "
+            f"so commands will use '{env_value}'. To use '{tid}', unset {to_unset} "
             "or pass --database on each command."
         )
 

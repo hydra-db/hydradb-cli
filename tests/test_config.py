@@ -15,6 +15,7 @@ from hydradb_cli.config import (
     ENV_TIMEOUT_SECONDS,
     clear_config,
     database_env_var,
+    database_env_vars,
     get_api_key,
     get_base_url,
     get_full_config,
@@ -222,6 +223,11 @@ class TestDatabaseSource:
         cfg = get_full_config()
         assert cfg["tenant_id"] == "from-env"
         assert cfg["database_source"] == "env: HYDRADB_DATABASE"
+
+    def test_env_vars_lists_every_set_name_in_order(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "a")
+        monkeypatch.setenv("HYDRADB_DATABASE", "b")
+        assert database_env_vars() == ["HYDRADB_DATABASE", "HYDRA_DB_TENANT_ID"]
 
     def test_file_source(self, clean_config):
         save_config(database="from-file")
