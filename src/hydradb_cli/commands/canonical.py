@@ -13,6 +13,7 @@ import json
 import sys
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
 from hydradb_cli.commands import _impl
@@ -407,7 +408,8 @@ def doctor() -> None:
     pairs.append(
         (
             "Database",
-            f"{database} [dim]({cfg['database_source']})[/dim]" if database else "[dim]Not configured[/dim]",
+            # escape(): an env value such as "x[/red]" is text, not Rich markup.
+            f"{escape(database)} [dim]({cfg['database_source']})[/dim]" if database else "[dim]Not configured[/dim]",
         )
     )
     if cfg.get("sub_tenant_id"):

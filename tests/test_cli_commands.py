@@ -1402,6 +1402,15 @@ class TestDoctor:
         assert result.exit_code == 0
         assert "sg-financialsdb (file)" in _flat(result.output)
 
+    def test_doctor_shows_markup_like_database_as_text(self, monkeypatch):
+        """An env value is free text; Rich must not parse it (it raised MarkupError)."""
+        save_config(api_key="k-abcdef1234567890")
+        monkeypatch.setenv("HYDRADB_DATABASE", "x[/red]")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "x[/red] (env: HYDRADB_DATABASE)" in _flat(result.output)
+
     def test_doctor_json_has_database_source(self, monkeypatch):
         save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
         monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
@@ -1652,6 +1661,12 @@ class TestAuthAndConfig:
         result = self._login("--output", "json")
         assert result.exit_code == 0
         assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_shows_markup_like_values_as_text(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "y[/red]")
+        result = self._login()
+        assert result.exit_code == 0, result.output
+        assert "HYDRADB_DATABASE=y[/red]" in _flat(result.output)
 
     def test_login_json_carries_override_warning(self, monkeypatch):
         monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")

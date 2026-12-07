@@ -4,6 +4,7 @@ import os
 import sys
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
 from hydradb_cli.config import (
@@ -106,10 +107,11 @@ def login(
             "[green]✓[/green] Logged in to HydraDB",
             "  [dim]Credentials saved to ~/.hydradb/config.json[/dim]",
         ]
+        # escape(): a name such as "x[/red]" is text, not Rich markup.
         if tid:
-            lines.append(f"  [cyan]Database:[/cyan] {tid}")
+            lines.append(f"  [cyan]Database:[/cyan] {escape(tid)}")
         if database_warning:
-            lines.append(f"\n  [yellow]![/yellow] {database_warning}")
+            lines.append(f"\n  [yellow]![/yellow] {escape(database_warning)}")
         if validation_warning:
             lines.append(f"\n  [yellow]![/yellow] {validation_warning}")
         return Panel(
