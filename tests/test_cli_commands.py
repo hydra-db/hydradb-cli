@@ -107,6 +107,11 @@ def _lines(result) -> list[str]:
     return [_ANSI_RE.sub("", line) for line in result.output.splitlines()]
 
 
+def _flat(text: str) -> str:
+    """Panel text with colour, box borders and line wraps removed, for phrase checks."""
+    return " ".join(re.sub(r"[│╭╮╰╯─┃┏┓┗┛━]", " ", _ANSI_RE.sub("", text)).split())
+
+
 def _kv_labels(result) -> list[str]:
     """The left-hand column of a rendered key/value table (which sits inside a panel)."""
     labels = []
@@ -1373,6 +1378,41 @@ class TestDoctor:
         assert result.exit_code == 0
         assert "yes" in result.output.lower()
 
+    # OSS-189: doctor names where the database comes from, like it does for the key.
+    def test_doctor_names_env_var_that_sets_database(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-db (env: HYDRADB_DATABASE)" in _flat(result.output)
+
+    def test_doctor_names_deprecated_alias(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-db (env: HYDRA_DB_TENANT_ID)" in _flat(result.stdout)
+
+    def test_doctor_shows_file_source(self):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-financialsdb (file)" in _flat(result.output)
+
+    def test_doctor_json_has_database_source(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["--output", "json", "doctor"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["tenant_id"] == "sg-db"
+        assert data["database_source"] == "env: HYDRADB_DATABASE"
+        assert data["tenant_id_source"] == "env"
+
 
 class TestDeprecatedAliases:
     """Every legacy command still works and warns once, naming its replacement."""
@@ -1561,6 +1601,56 @@ class TestAuthAndConfig:
     def test_login_empty_key_fails(self):
         result = runner.invoke(app, ["login", "--api-key", ""])
         assert result.exit_code != 0
+
+    # OSS-189: login must say when an env var overrides the database it saved.
+    def _login(self, *args):
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": True}}})
+        with patch("hydradb_cli.commands.auth.build_wrapper", return_value=w):
+            return runner.invoke(
+                app, [*args, "login", "--api-key", "k-abcdef1234567890", "--database", "sg-fin"], env=_WIDE
+            )
+
+    def test_login_warns_when_env_database_overrides(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        result = self._login()
+        assert result.exit_code == 0
+        out = _flat(result.output)
+        assert "HYDRADB_DATABASE=sg-db" in out
+        assert "unset HYDRADB_DATABASE" in out
+        # The saved value is still the one the user asked for.
+        assert json.loads(hydradb_cli.config.CONFIG_FILE.read_text())["database"] == "sg-fin"
+
+    def test_login_warns_for_deprecated_alias(self, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-db")
+        result = self._login()
+        assert result.exit_code == 0
+        assert "HYDRA_DB_TENANT_ID=sg-db" in _flat(result.stdout)
+
+    def test_login_json_carries_override_warning(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["database"] == "sg-fin"
+        assert "HYDRADB_DATABASE=sg-db" in data["database_warning"]
+        assert "warning" not in data  # the validation warning slot stays separate
+
+    def test_login_no_warning_when_env_matches(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-fin")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_no_warning_when_env_is_empty(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_no_warning_without_env(self):
+        result = self._login()
+        assert result.exit_code == 0
+        assert "overrides" not in _flat(result.output)
 
     def test_logout(self):
         _auth()

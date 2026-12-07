@@ -1,5 +1,6 @@
 """Authentication commands: login, logout, whoami."""
 
+import os
 import sys
 
 import typer
@@ -7,6 +8,7 @@ from rich.panel import Panel
 
 from hydradb_cli.config import (
     clear_config,
+    database_env_var,
     get_full_config,
     save_config,
 )
@@ -84,6 +86,18 @@ def login(
 
     save_config(api_key=api_key, database=tid, collection=stid, base_url=base_url)
 
+    # An env var beats the config file, so the database saved above is not the
+    # one commands will use. Say so, or `ingest` writes to the other database.
+    database_warning: str | None = None
+    env_var = database_env_var()
+    if tid and env_var and os.environ[env_var] != tid:
+        env_value = os.environ[env_var]
+        database_warning = (
+            f"{env_var}={env_value} is set in your environment and overrides this database, "
+            f"so commands will use '{env_value}'. To use '{tid}', unset {env_var} "
+            "or pass --database on each command."
+        )
+
     def fmt(r: dict):
         lines = [
             "[green]✓[/green] Logged in to HydraDB",
@@ -91,11 +105,13 @@ def login(
         ]
         if tid:
             lines.append(f"  [cyan]Database:[/cyan] {tid}")
+        if database_warning:
+            lines.append(f"\n  [yellow]![/yellow] {database_warning}")
         if validation_warning:
             lines.append(f"\n  [yellow]![/yellow] {validation_warning}")
         return Panel(
             "\n".join(lines),
-            border_style="green" if not validation_warning else "yellow",
+            border_style="yellow" if (validation_warning or database_warning) else "green",
             padding=(0, 1),
         )
 
@@ -109,6 +125,8 @@ def login(
     }
     if validation_warning:
         result["warning"] = validation_warning
+    if database_warning:
+        result["database_warning"] = database_warning
     print_result(result, fmt)
 
 

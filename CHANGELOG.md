@@ -6,6 +6,10 @@
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
 
+### Fixed
+
+- **`doctor` and `login` now show when an environment variable chooses the database (OSS-189).** `HYDRADB_DATABASE`, or its old name `HYDRA_DB_TENANT_ID`, overrides the database in `~/.hydradb/config.json`. `login --database X` printed `Database: X` and `doctor` showed the other database, with no reason. Now `doctor` shows the source of the database, for example `sg-db (env: HYDRADB_DATABASE)` or `sg-financialsdb (file)`, and `-o json doctor` has a `database_source` key. `login --database X` warns when one of these variables is set to a different value, and `-o json login` puts the warning in a `database_warning` key.
+
 ## 0.2.3 - 2026-11-28
 
 ### Added
