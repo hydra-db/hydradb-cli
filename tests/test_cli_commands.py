@@ -1668,6 +1668,18 @@ class TestAuthAndConfig:
         assert result.exit_code == 0, result.output
         assert "HYDRADB_DATABASE=y[/red]" in _flat(result.output)
 
+    def test_login_validation_warning_shows_markup_like_name_as_text(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        w = MagicMock()
+        w.databases.readiness.side_effect = HydraDBClientError(404, "Not found")
+        with patch("hydradb_cli.commands.auth.build_wrapper", return_value=w):
+            result = runner.invoke(
+                app, ["login", "--api-key", "k-abcdef1234567890", "--database", "x[/red]"], env=_WIDE
+            )
+        assert result.exit_code == 0, result.output
+        assert "Could not validate against database 'x[/red]' (HTTP 404)" in _flat(result.output)
+
     def test_login_json_carries_override_warning(self, monkeypatch):
         monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
         result = self._login("--output", "json")

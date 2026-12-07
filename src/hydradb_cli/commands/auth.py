@@ -113,7 +113,7 @@ def login(
         if database_warning:
             lines.append(f"\n  [yellow]![/yellow] {escape(database_warning)}")
         if validation_warning:
-            lines.append(f"\n  [yellow]![/yellow] {validation_warning}")
+            lines.append(f"\n  [yellow]![/yellow] {escape(validation_warning)}")
         return Panel(
             "\n".join(lines),
             border_style="yellow" if (validation_warning or database_warning) else "green",
