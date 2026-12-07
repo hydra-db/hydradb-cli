@@ -56,6 +56,11 @@ ROUTES: list[tuple[str, re.Pattern[str], str, str | None]] = [
 ]
 
 
+def route_for(method: str, path: str) -> tuple[str, re.Pattern[str], str, str | None] | None:
+    """The route that serves ``method path`` (path without the run prefix), or None."""
+    return next((r for r in ROUTES if r[0] == method and r[1].fullmatch(path)), None)
+
+
 def _derived_error(status: int, code: str, message: str) -> dict[str, Any]:
     """A status the API cannot be made to return on demand, in the API's own recorded envelope."""
     fixture = copy.deepcopy(FIXTURES["error.400"])
@@ -198,7 +203,7 @@ class _Handler(BaseHTTPRequestHandler):
             body=_parse_body(self.headers.get("Content-Type", ""), raw),
         )
         plan = self.sim._record(run_id, rec)
-        route = next((r for r in ROUTES if r[0] == self.command and r[1].fullmatch(path)), None)
+        route = route_for(self.command, path)
         result = plan.result
 
         if result == "reset":
