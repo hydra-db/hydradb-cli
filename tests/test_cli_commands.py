@@ -1409,9 +1409,12 @@ class TestDoctor:
             human = runner.invoke(app, ["doctor"])
             machine = runner.invoke(app, ["--output", "json", "doctor"])
         assert human.exit_code == 1
-        assert "does not exist" in human.output
+        assert "does not exist" in human.stdout
+        assert "API not reachable" in human.stderr
         assert machine.exit_code == 1
-        assert json.loads(machine.output)["reachable"] is False
+        assert json.loads(machine.stdout)["reachable"] is False
+        error = json.loads(machine.stderr)
+        assert error["success"] is False and "does not exist" in error["error"]
 
 
 class TestDeprecatedAliases:

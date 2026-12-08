@@ -399,7 +399,7 @@ def doctor() -> None:
         safe["reachable"] = reachable
         print_json(safe)
         if reachable is False:
-            raise typer.Exit(1)
+            print_error(f"API not reachable: {detail}")
         return
 
     pairs: list[tuple[str, str]] = []
@@ -425,7 +425,7 @@ def doctor() -> None:
     )
     # A failed check must fail the command, so scripts and CI do not read a broken setup as healthy.
     if reachable is False:
-        raise typer.Exit(1)
+        print_error(f"API not reachable: {detail}")
 
 
 # ── database sub-commands ────────────────────────────────────────────────────
