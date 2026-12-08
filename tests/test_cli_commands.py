@@ -849,6 +849,17 @@ class TestListInspectDeleteRelationsVerify:
         assert "prefers" in result.output
         assert w.context.relations.call_args_list[1].kwargs["kind"] == "memory"
 
+    def test_relations_memory_fallback_error_is_not_hidden(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        w = _wrapper()
+        w.context.relations.side_effect = [{"relations": []}, HydraDBClientError(500, "boom")]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "mem_1"])
+        assert result.exit_code != 0
+        assert "No graph relations found" not in result.output
+
     def test_relations_title_survives_a_long_source_id(self):
         """Same Table-title trap as `database collections`.
 
