@@ -135,7 +135,11 @@ def ingest(
     title: str | None = typer.Option(None, "--title", help="Optional title."),
     source_id: str | None = typer.Option(None, "--source-id", help="Source identifier."),
     user_name: str | None = typer.Option(None, "--user-name", help="User name (memory only)."),
-    infer: bool = typer.Option(True, "--infer/--no-infer", help="Extract insights and build knowledge graph."),
+    infer: bool = typer.Option(
+        True,
+        "--infer/--no-infer",
+        help="Extract insights from the text. --no-infer stores it verbatim. The knowledge graph is built in both cases.",
+    ),
     markdown: bool = typer.Option(False, "--markdown", help="Treat text as markdown (memory only)."),
     upsert: bool = typer.Option(
         True,
@@ -394,6 +398,8 @@ def doctor() -> None:
             safe["api_key"] = mask_api_key(api_key)
         safe["reachable"] = reachable
         print_json(safe)
+        if reachable is False:
+            raise typer.Exit(1)
         return
 
     pairs: list[tuple[str, str]] = []
@@ -417,6 +423,9 @@ def doctor() -> None:
     console.print(
         Panel(make_kv_table(pairs), title="[bold cyan]/// Doctor[/bold cyan]", border_style="cyan", padding=(0, 1))
     )
+    # A failed check must fail the command, so scripts and CI do not read a broken setup as healthy.
+    if reachable is False:
+        raise typer.Exit(1)
 
 
 # ── database sub-commands ────────────────────────────────────────────────────

@@ -379,7 +379,7 @@ file arguments are always knowledge sources.
 | `--title` | Optional title |
 | `--source-id` | Client-assigned source identifier |
 | `--user-name` | User name (memory only) |
-| `--infer` / `--no-infer` | Extract insights and build the knowledge graph (default on) |
+| `--infer` / `--no-infer` | Extract insights from the text (default on). `--no-infer` stores the text verbatim. The knowledge graph is built in both cases |
 | `--markdown` | Treat text as markdown (memory only) |
 | `--upsert` / `--no-upsert` | Update existing items with the same `source_id` (default on) |
 | `--root` | Files only. Directory that file paths are taken relative to (default: the current directory) |
@@ -681,6 +681,7 @@ supported providers appear without upgrading.
 ### doctor
 
 Reports your resolved configuration and whether the API is reachable.
+Exits with code 1 when the reachability check fails (for example a bad API key or a missing database).
 
 ```bash
 hydradb doctor

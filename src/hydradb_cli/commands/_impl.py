@@ -920,6 +920,18 @@ def do_relations(
         "Fetching graph relations...",
         lambda: wrapper.context.relations(id=source_id, kind=kind, limit=limit, acl=acl, database=tid, collection=stid),
     )
+    # Without --kind the API looks in knowledge only, so a memory id comes back empty.
+    # Look in memory too before saying there is nothing.
+    if not kind and isinstance(result, dict) and not result.get("relations"):
+        try:
+            with spinner("Fetching graph relations..."):
+                memory_result = wrapper.context.relations(
+                    id=source_id, kind="memory", limit=limit, acl=acl, database=tid, collection=stid
+                )
+        except (HydraDBClientError, httpx.RequestError):
+            memory_result = None
+        if isinstance(memory_result, dict) and memory_result.get("relations"):
+            result = memory_result
 
     def fmt(r: dict):
         relations_list = r.get("relations") or []

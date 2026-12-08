@@ -276,6 +276,13 @@ class TestIngest:
             result = runner.invoke(app, ["ingest", str(f), "--markdown"])
         assert result.exit_code != 0
 
+    def test_infer_help_does_not_promise_to_skip_the_graph(self):
+        """OSS-192: the graph is built with --no-infer too, so the help must not tie infer to it."""
+        for argv in (("ingest",), ("memories", "add")):
+            text = _help_text(*argv)
+            assert "build knowledge graph" not in text
+            assert "verbatim" in text
+
     def test_ingest_files_with_no_infer_fails(self, tmp_path):
         _auth()
         f = tmp_path / "a.txt"
@@ -821,6 +828,26 @@ class TestListInspectDeleteRelationsVerify:
             result = runner.invoke(app, ["relations", "src_1"])
         assert result.exit_code == 0
         assert "employs" in result.output
+
+    def test_relations_without_kind_falls_back_to_memory(self):
+        """OSS-202: with no --kind the API looks in knowledge only, so a memory id read as empty."""
+        _auth()
+        w = _wrapper()
+        memory_hit = {
+            "relations": [
+                {
+                    "source": {"name": "user"},
+                    "target": {"name": "dark mode"},
+                    "relations": [{"canonical_predicate": "prefers"}],
+                }
+            ]
+        }
+        w.context.relations.side_effect = [{"relations": []}, memory_hit]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "mem_1"])
+        assert result.exit_code == 0, result.output
+        assert "prefers" in result.output
+        assert w.context.relations.call_args_list[1].kwargs["kind"] == "memory"
 
     def test_relations_title_survives_a_long_source_id(self):
         """Same Table-title trap as `database collections`.
@@ -1372,6 +1399,19 @@ class TestDoctor:
             result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0
         assert "yes" in result.output.lower()
+
+    def test_doctor_unreachable_exits_nonzero(self):
+        """OSS-203: a failed reachability check must not exit 0."""
+        _auth()
+        w = _wrapper()
+        w.databases.readiness.side_effect = RuntimeError("HTTP 404: database t1 does not exist")
+        with _patch_wrapper(w):
+            human = runner.invoke(app, ["doctor"])
+            machine = runner.invoke(app, ["--output", "json", "doctor"])
+        assert human.exit_code == 1
+        assert "does not exist" in human.output
+        assert machine.exit_code == 1
+        assert json.loads(machine.output)["reachable"] is False
 
 
 class TestDeprecatedAliases:
