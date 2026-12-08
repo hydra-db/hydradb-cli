@@ -60,7 +60,7 @@ def show() -> None:
     # documented `--output json` shape; only the human-readable labels change.
     database = cfg.get("tenant_id")
     if database:
-        pairs.append(("database", f"{database} [dim]({cfg['tenant_id_source']})[/dim]"))
+        pairs.append(("database", f"{database} [dim]({cfg['database_source']})[/dim]"))
     else:
         pairs.append(("database", "[dim](not set)[/dim]"))
 
