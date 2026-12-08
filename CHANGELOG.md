@@ -6,6 +6,12 @@
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
 
+### Fixed
+
+- `hydradb doctor` exits with code 1 when the reachability check fails, for example a bad API key or a missing database. Before, it printed "Reachable: no" and exited 0, so scripts read a broken setup as healthy (OSS-203).
+- `hydradb relations <id>` without `--kind` also looks in memory when knowledge has no relations for the id. Before, a memory id printed "No graph relations found" unless you added `--kind memory` (OSS-202).
+- The `--infer` / `--no-infer` help on `ingest` and `memories add` no longer says that `--no-infer` skips the knowledge graph. `--no-infer` stores the text verbatim, and the graph is built in both cases (OSS-192).
+
 ## 0.2.3 - 2026-11-28
 
 ### Added
