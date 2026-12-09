@@ -81,16 +81,20 @@ def _properties(**extra) -> dict:
 
 
 def _events(calls: list[tuple]) -> list[dict]:
-    """The events posted, after checking the request around each one and its generated fields."""
+    """The events posted, after checking the request around each one and its generated fields.
+
+    A command sends its events in one request, in the order they happened.
+    """
     events = []
     for url, body, timeout in calls:
         assert url == "https://us.i.posthog.com/batch/"
         assert timeout == 1.0
-        assert body["api_key"] == KEY and len(body["batch"]) == 1
-        event = dict(body["batch"][0])
-        uuid.UUID(event.pop("uuid"))
-        assert datetime.fromisoformat(event.pop("timestamp")).tzinfo is not None
-        events.append(event)
+        assert body["api_key"] == KEY and body["batch"]
+        for sent in body["batch"]:
+            event = dict(sent)
+            uuid.UUID(event.pop("uuid"))
+            assert datetime.fromisoformat(event.pop("timestamp")).tzinfo is not None
+            events.append(event)
     return events
 
 
@@ -307,6 +311,21 @@ class TestEvents:
         assert posts() == []
         status = json.loads(runner.invoke(app, ["-o", "json", "telemetry", "status"]).stdout)
         assert status["enabled"] is False and "customer-hosted" in status["reason"]
+
+    @pytest.mark.parametrize(
+        "first_command",
+        [
+            pytest.param(["login", "--api-key", API_KEY, "--base-url", "https://hydra.customer.example"], id="login"),
+            pytest.param(["config", "set", "base_url", "https://hydra.customer.example"], id="config-set"),
+        ],
+    )
+    def test_a_first_command_that_points_at_a_customer_hosted_api_sends_nothing(self, posts, first_command):
+        result = runner.invoke(app, first_command)
+
+        assert result.exit_code == 0
+        assert telemetry.NOTICE not in result.stderr
+        assert posts() == []
+        assert not (hydradb_cli.config.CONFIG_DIR / "telemetry.json").exists()
 
     def test_two_first_runs_at_once_count_one_install(self, posts, monkeypatch):
         real_create = telemetry._create_install_id

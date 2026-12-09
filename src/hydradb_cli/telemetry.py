@@ -11,10 +11,14 @@ argument, content, an error message, an API key or an email. Every event also
 passes the analytics sanitizer every HydraDB runtime shares.
 
 Nothing is sent when ``DO_NOT_TRACK=1``, when ``HYDRADB_TELEMETRY=0``, after
-``hydradb telemetry disable``, or in a build without the PostHog key (source
-and editable installs). A send runs on a daemon thread with a short timeout;
-at exit the CLI waits at most ``EXIT_WAIT_SECONDS`` for it, and every failure
-is dropped.
+``hydradb telemetry disable``, in a build without the PostHog key (source and
+editable installs), or when the CLI talks to a customer-hosted HydraDB.
+
+A command's events are held until it ends, then judged once against the
+settings the command leaves behind: ``login --base-url`` to a customer-hosted
+API, or ``telemetry disable``, sends nothing. The send runs on a daemon thread
+with a short timeout; at exit the CLI waits at most ``EXIT_WAIT_SECONDS`` for
+it, and every failure is dropped.
 """
 
 from __future__ import annotations
@@ -58,6 +62,10 @@ NOTICE = (
 _WORKSPACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 _pending: list[threading.Thread] = []
+# The running command's path, from when it starts until its events are sent or dropped.
+_command: list[str] | None = None
+# Events captured during the running command: (event, properties, uuid, timestamp).
+_queue: list[tuple[str, dict[str, Any], str, str]] = []
 
 
 # ── Shared analytics sanitizer ───────────────────────────────────────────────
@@ -259,28 +267,56 @@ def _current_binding() -> str | None:
 
 
 def on_start(command: list[str]) -> None:
-    """On the first run with telemetry on: print the notice once and send ``cli_installed``.
-
-    Skipped for ``hydradb telemetry ...``, so a user can turn it off before
-    anything is sent. Nothing is shown or sent when the install id cannot be
-    saved, or every run would count as an install.
-    """
+    """Note that ``command`` started. Nothing is decided, written or sent until :func:`finish`."""
+    global _command
     with contextlib.suppress(Exception):  # telemetry never affects the command
-        if command[:1] == ["telemetry"] or disabled_reason() or _install_id():
-            return
-        if _create_install_id() is None:
-            return
-        print(NOTICE, file=sys.stderr)
-        capture("cli_installed")
+        _command = list(command)
+        _queue.clear()
 
 
 def capture(event: str, properties: dict[str, Any] | None = None) -> None:
-    """Send ``event`` in the background, or nothing when telemetry is off."""
+    """Hold ``event`` until the command ends; :func:`finish` sends it or drops it."""
     with contextlib.suppress(Exception):  # telemetry never affects the command
-        install_id = _install_id()
-        if disabled_reason() or not install_id:
+        _queue.append((event, dict(properties or {}), str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
+
+
+def finish() -> None:
+    """At the end of a command: send its events in the background, or drop them when telemetry is off.
+
+    The first run with telemetry on creates the install id, prints the notice
+    and adds ``cli_installed``. ``hydradb telemetry ...`` never counts as the
+    first run, so a user can turn it off before anything is sent. When the
+    install id cannot be saved nothing is sent, or every run would count as an
+    install. Runs once per command; later calls do nothing.
+    """
+    global _command
+    command, held = _command, list(_queue)
+    _command = None
+    _queue.clear()
+    with contextlib.suppress(Exception):  # telemetry never affects the command
+        if command is None or disabled_reason():
             return
-        body = {"api_key": _posthog_key.POSTHOG_KEY, "batch": [_event(event, install_id, properties or {})]}
+        events: list[tuple[str, dict[str, Any], str, str]] = []
+        install_id = _install_id()
+        if install_id is None:
+            if command[:1] == ["telemetry"]:
+                return
+            install_id = _create_install_id()
+            if install_id is None:  # another first run created it, and counts the install
+                install_id = _install_id()
+            else:
+                print(NOTICE, file=sys.stderr)
+                events.append(("cli_installed", {}, str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
+        if not install_id:
+            return
+        events.extend(held)
+        if not events:
+            return
+        batch = [
+            _event(name, install_id, properties, event_id, timestamp)
+            for name, properties, event_id, timestamp in events
+        ]
+        body = {"api_key": _posthog_key.POSTHOG_KEY, "batch": batch}
         thread = threading.Thread(target=_send, args=(body,), name="hydradb-telemetry", daemon=True)
         thread.start()
         _pending.append(thread)
@@ -321,7 +357,7 @@ def forget_account() -> None:
         _account_file().unlink()
 
 
-def _event(event: str, install_id: str, properties: dict[str, Any]) -> dict[str, Any]:
+def _event(event: str, install_id: str, properties: dict[str, Any], event_id: str, timestamp: str) -> dict[str, Any]:
     props: dict[str, Any] = {
         "$lib": CLIENT_NAME,
         "$lib_version": __version__,
@@ -350,8 +386,8 @@ def _event(event: str, install_id: str, properties: dict[str, Any]) -> dict[str,
     return {
         "event": event,
         "distinct_id": install_id,
-        "uuid": str(uuid.uuid4()),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "uuid": event_id,
+        "timestamp": timestamp,
         "properties": sanitize(props),
     }
 
@@ -386,7 +422,8 @@ def _send(body: dict[str, Any]) -> None:
 
 
 def flush(timeout: float = EXIT_WAIT_SECONDS) -> None:
-    """Wait at most ``timeout`` seconds in all for the sends still running."""
+    """Send what a command that never reached :func:`finish` captured, then wait at most ``timeout`` seconds in all."""
+    finish()
     deadline = time.monotonic() + timeout
     while _pending:
         _pending.pop().join(max(0.0, deadline - time.monotonic()))

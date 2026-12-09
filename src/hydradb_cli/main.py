@@ -154,7 +154,11 @@ class _OutputAnywhereGroup(TyperGroup):
         if not ctx.resilient_parsing:  # shell completion runs no command
             ctx.meta["hydradb.command"] = command_path(args, self, ctx)
             telemetry.on_start(ctx.meta["hydradb.command"])
-        return super().parse_args(ctx, args)
+        try:
+            return super().parse_args(ctx, args)
+        except Exception:  # --version exits here, before invoke
+            telemetry.finish()
+            raise
 
     def invoke(self, ctx):  # type: ignore[no-untyped-def]
         try:
@@ -164,6 +168,8 @@ class _OutputAnywhereGroup(TyperGroup):
             if failure is not None:
                 telemetry.command_failed(ctx.meta.get("hydradb.command", []), **failure)
             raise
+        finally:
+            telemetry.finish()
 
 
 app = typer.Typer(
