@@ -716,13 +716,14 @@ def test_config_set_show(world: World, fresh_home: Path):
 def test_telemetry_disable_enable(fresh_home: Path):
     """Local only: the choice is saved in the config dir and survives a logout."""
     no_dnt = {"DO_NOT_TRACK": ""}
-    state = fresh_home / ".hydradb" / "telemetry.json"
+    disabled = fresh_home / ".hydradb" / "telemetry-disabled"
     off = _ok(run_cli(["-o", "json", "telemetry", "disable"], home=fresh_home, env=no_dnt)).json()
     assert off["enabled"] is False and off["reason"] == "turned off with 'hydradb telemetry disable'"
+    assert disabled.exists()
     _ok(run_cli(["logout"], home=fresh_home, env=no_dnt))
     assert _ok(run_cli(["-o", "json", "telemetry", "status"], home=fresh_home, env=no_dnt)).json() == off
     on = _ok(run_cli(["-o", "json", "telemetry", "enable"], home=fresh_home, env=no_dnt)).json()
-    assert json.loads(state.read_text())["enabled"] is True and on["reason"] != off["reason"]
+    assert not disabled.exists() and on["reason"] != off["reason"]
     dnt = _ok(run_cli(["-o", "json", "telemetry", "status"], home=fresh_home, env={"DO_NOT_TRACK": "1"})).json()
     assert dnt["enabled"] is False and dnt["reason"] == "DO_NOT_TRACK=1 is set"
 
