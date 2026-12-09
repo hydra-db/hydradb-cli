@@ -11,6 +11,7 @@
 - `hydradb doctor` exits with code 1 when the reachability check fails, for example a bad API key or a missing database. Before, it printed "Reachable: no" and exited 0, so scripts read a broken setup as healthy (OSS-203).
 - `hydradb relations <id>` without `--kind` also looks in memory when knowledge has no relations for the id. Before, a memory id printed "No graph relations found" unless you added `--kind memory` (OSS-202).
 - The `--infer` / `--no-infer` help on `ingest` and `memories add` no longer says that `--no-infer` skips the knowledge graph. `--no-infer` stores the text verbatim, and the graph is built in both cases (OSS-192).
+- **`whoami` and `config show` name the variable that sets the database (OSS-199).** They printed only `(env)`, so with both `HYDRADB_DATABASE` and its old name `HYDRA_DB_TENANT_ID` set, you could not tell which one was in use or which one to unset. They now print `new-db (env: HYDRADB_DATABASE)`, `old-db (env: HYDRA_DB_TENANT_ID)` or `my-db (file)`. The `-o json` output of `whoami`, `config show` and `doctor` has a new `database_source` key with the same value, or `none`. `tenant_id_source` keeps its old values.
 
 ## 0.2.3 - 2026-11-28
 
