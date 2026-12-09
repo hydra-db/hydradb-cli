@@ -107,6 +107,11 @@ def _lines(result) -> list[str]:
     return [_ANSI_RE.sub("", line) for line in result.output.splitlines()]
 
 
+def _flat(text: str) -> str:
+    """Panel text with colour, box borders and line wraps removed, for phrase checks."""
+    return " ".join(re.sub(r"[│╭╮╰╯─┃┏┓┗┛━]", " ", _ANSI_RE.sub("", text)).split())
+
+
 def _kv_labels(result) -> list[str]:
     """The left-hand column of a rendered key/value table (which sits inside a panel)."""
     labels = []
@@ -1031,7 +1036,7 @@ class TestDeleteReportsTheRealCount:
     def test_partial_delete_says_how_many_and_which_and_exits_1(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 1
         assert "Deleted 1 of 2" in result.stdout
         assert "Deleted 2" not in result.output
@@ -1040,7 +1045,7 @@ class TestDeleteReportsTheRealCount:
     def test_partial_delete_json_keeps_the_api_answer_on_stdout(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
-            result = runner.invoke(app, ["-o", "json", "delete", _ID_A, _ID_B, "--yes"])
+            result = runner.invoke(app, ["-o", "json", "delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"])
         assert result.exit_code == 1
         assert json.loads(result.stdout) == self._PARTIAL
 
@@ -1048,14 +1053,14 @@ class TestDeleteReportsTheRealCount:
         _auth()
         answer = {"success": True, "deleted_count": 2, "results": [{"id": i, "deleted": True} for i in (_ID_A, _ID_B)]}
         with _patch_wrapper(_wrapper(**{"context.delete": answer})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 0, result.output
         assert "Deleted 2 knowledge source(s)" in result.stdout
 
     def test_a_short_count_without_results_is_still_partial(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 1
         assert "Deleted 1 of 2" in result.stdout
         assert "did not say which" in result.stderr
@@ -1063,7 +1068,7 @@ class TestDeleteReportsTheRealCount:
     def test_an_answer_without_results_falls_back_to_deleted_count(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
-            result = runner.invoke(app, ["delete", _ID_A, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 0
         assert "Deleted 1 knowledge source(s)" in result.stdout
 
@@ -1650,6 +1655,87 @@ class TestAuthAndConfig:
         assert "sub_tenant_id" in data
 
 
+class TestWhoamiAndConfigShowNameTheDatabaseVariable:
+    """OSS-199: `whoami` and `config show` name the variable that set the database.
+
+    Both printed only "(env)". With HYDRADB_DATABASE and its old name
+    HYDRA_DB_TENANT_ID both set, the user could not tell which one to unset.
+    """
+
+    COMMANDS = {"whoami": ["whoami"], "config_show": ["config", "show"]}
+
+    @pytest.fixture(params=list(COMMANDS.values()), ids=list(COMMANDS))
+    def command(self, request):
+        return request.param
+
+    # (env, the database row's value as printed). The config file holds "file-db".
+    HUMAN_CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "new-db (env: HYDRADB_DATABASE)"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "old-db (env: HYDRA_DB_TENANT_ID)"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "new-db (env: HYDRADB_DATABASE)",
+        ),
+        "empty_canonical_falls_to_alias": (
+            {"HYDRADB_DATABASE": "", "HYDRA_DB_TENANT_ID": "old-db"},
+            "old-db (env: HYDRA_DB_TENANT_ID)",
+        ),
+        "file_only": ({}, "file-db (file)"),
+    }
+
+    @pytest.mark.parametrize(("env", "expected"), list(HUMAN_CASES.values()), ids=list(HUMAN_CASES))
+    def test_human_output_names_the_source(self, monkeypatch, command, env, expected):
+        save_config(api_key="k-abcdef1234567890", database="file-db")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        result = runner.invoke(app, command, env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.stdout)
+        assert expected in out
+        assert "(env)" not in out
+        # The losing variable's value is never shown as the database.
+        if expected.startswith("new-db"):
+            assert "old-db" not in out
+
+    def test_nothing_set_says_not_configured(self, command):
+        result = runner.invoke(app, command, env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.stdout)
+        assert ("Database Not configured" if command == ["whoami"] else "database (not set)") in out
+
+    # (env, database in the file, database_source, tenant_id_source)
+    JSON_CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "file-db", "env: HYDRADB_DATABASE", "env"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "file-db", "env: HYDRA_DB_TENANT_ID", "env"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "env: HYDRADB_DATABASE",
+            "env",
+        ),
+        "file_only": ({}, "file-db", "file", "file"),
+        "nothing_set": ({}, None, "none", "none"),
+    }
+
+    @pytest.mark.parametrize(
+        ("env", "file_db", "database_source", "tenant_id_source"), list(JSON_CASES.values()), ids=list(JSON_CASES)
+    )
+    def test_json_adds_database_source_and_keeps_old_keys(
+        self, monkeypatch, command, env, file_db, database_source, tenant_id_source
+    ):
+        if file_db:
+            save_config(database=file_db)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        result = runner.invoke(app, ["--output", "json", *command])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)
+        assert data["database_source"] == database_source
+        assert data["tenant_id_source"] == tenant_id_source
+        old_keys = {"api_key", "tenant_id", "sub_tenant_id", "base_url", "config_file", "api_key_source"}
+        assert old_keys <= set(data)
+
+
 class TestScopeFlags:
     """Canonical --database/--collection (CONTRACT §1); --tenant-id/--sub-tenant-id warn.
 
@@ -1663,7 +1749,7 @@ class TestScopeFlags:
         (["ingest", "--text", "t"], {"context.ingest": {"success_count": 1}}, "context", "ingest"),
         (["list"], {"context.list": {"sources": []}}, "context", "list"),
         (["inspect", "s1"], {"context.inspect": {"content": {}}}, "context", "inspect"),
-        (["delete", "s1", "--yes"], {"context.delete": {"success": True}}, "context", "delete"),
+        (["delete", "s1", "--kind", "knowledge", "--yes"], {"context.delete": {"success": True}}, "context", "delete"),
         (["relations", "s1"], {"context.relations": {"relations": []}}, "context", "relations"),
         (["verify", "s1"], {"context.ingestion_status": {"statuses": []}}, "context", "ingestion_status"),
     ]
@@ -1943,3 +2029,398 @@ class TestFeedbackCommand:
         assert "feedback needs something to record" in result.output
         assert "Connection error" not in result.output
         w.feedback.submit.assert_not_called()
+
+
+# ── OSS-152: `--text -` reads stdin to EOF ───────────────────────────────────
+
+
+class _SlowPipe:
+    """A real OS pipe whose writer sends ``text`` only after ``delay`` seconds, then closes."""
+
+    def __init__(self, text: str, delay: float):
+        import os
+        import threading
+
+        read_fd, write_fd = os.pipe()
+        self.reader = os.fdopen(read_fd, "r")
+
+        def write() -> None:
+            import time
+
+            time.sleep(delay)
+            with os.fdopen(write_fd, "w") as w:
+                w.write(text)
+
+        self.thread = threading.Thread(target=write, daemon=True)
+        self.thread.start()
+
+
+class TestStdinDashReadsToEof:
+    def test_a_slow_pipe_is_read_in_full(self, monkeypatch):
+        from hydradb_cli.commands import canonical
+
+        pipe = _SlowPipe("slow pipe note\n", delay=0.5)
+        monkeypatch.setattr("sys.stdin", pipe.reader)
+        assert canonical._resolve_text_input("-") == "slow pipe note"
+
+    def test_ingest_with_a_slow_pipe_sends_the_text(self, monkeypatch):
+        from hydradb_cli.commands import canonical
+
+        _auth()
+        pipe = _SlowPipe("piped memory", delay=0.5)
+        w = _wrapper(**{"context.ingest": {"success": True, "results": [{"source_id": "s1", "status": "queued"}]}})
+        with _patch_wrapper(w):
+            # CliRunner replaces sys.stdin; call the command function so the real pipe is read.
+            monkeypatch.setattr("sys.stdin", pipe.reader)
+            canonical.ingest(
+                files=None, kind=None, text="-", title=None, source_id="s1", user_name=None, infer=False,
+                markdown=False, upsert=True, root=None, acl=None, database=None, collection=None,
+                tenant_id=None, sub_tenant_id=None,
+            )  # fmt: skip
+        assert w.context.ingest.call_args.kwargs["text"] == "piped memory"
+
+    def test_a_terminal_is_an_error_without_waiting(self, monkeypatch, capsys):
+        import typer
+
+        from hydradb_cli.commands import canonical
+
+        stdin = MagicMock()
+        stdin.isatty.return_value = True
+        monkeypatch.setattr("sys.stdin", stdin)
+        with pytest.raises(typer.Exit) as exc:
+            canonical._resolve_text_input("-")
+        assert exc.value.exit_code == 1
+        stdin.read.assert_not_called()
+        assert "stdin is a terminal" in " ".join(capsys.readouterr().err.split())
+
+    def test_an_empty_pipe_is_an_error(self):
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "-t", "-"], input="")
+        assert result.exit_code == 1
+        assert "No input received from stdin" in result.output
+        w.context.ingest.assert_not_called()
+
+    def test_a_fast_pipe_still_works(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"success": True}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "-t", "-", "--source-id", "s1"], input="fast note\n")
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_args.kwargs["text"] == "fast note"
+
+
+# ── OSS-168: reads cover both kinds when --kind is omitted ───────────────────
+
+
+class TestReadsDefaultToBothKinds:
+    @pytest.mark.parametrize(
+        ("argv", "method", "returns"),
+        [
+            (["list"], "list", {"sources": []}),
+            (["query", "lunch"], "query", {"chunks": []}),
+        ],
+    )
+    def test_no_kind_sends_all(self, argv, method, returns):
+        _auth()
+        w = _wrapper(**{f"context.{method}": returns})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, argv)
+        assert result.exit_code == 0, result.output
+        assert getattr(w.context, method).call_args.kwargs["kind"] == "all"
+
+    @pytest.mark.parametrize("kind", ["all", "memory", "knowledge"])
+    @pytest.mark.parametrize(
+        ("argv", "method", "returns"),
+        [
+            (["list"], "list", {"sources": []}),
+            (["query", "lunch"], "query", {"chunks": []}),
+        ],
+    )
+    def test_explicit_kind_is_sent_as_given(self, argv, method, returns, kind):
+        _auth()
+        w = _wrapper(**{f"context.{method}": returns})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, [*argv, "--kind", kind])
+        assert result.exit_code == 0, result.output
+        assert getattr(w.context, method).call_args.kwargs["kind"] == kind
+
+    @pytest.mark.parametrize("argv", [["list"], ["query", "lunch"], ["relations", "s1"]])
+    def test_unknown_kind_names_all_three(self, argv):
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, [*argv, "--kind", "both"])
+        assert result.exit_code == 1
+        assert "all, knowledge, memory" in result.output
+
+    def test_list_shows_knowledge_and_memories_together(self):
+        _auth()
+        answer = {
+            "sources": [
+                {"id": "kn-zephyr", "title": "kn-zephyr.json", "type": "knowledge_base"},
+                {"id": "mem-lunch", "title": "mem-lunch", "type": "memory"},
+            ],
+            "total": 2,
+        }
+        with _patch_wrapper(_wrapper(**{"context.list": answer})):
+            result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "kn-zephyr" in result.stdout and "mem-lunch" in result.stdout
+
+    @pytest.mark.parametrize("argv", [[], ["--kind", "all"]])
+    def test_relations_fall_back_to_memory_when_knowledge_has_none(self, argv):
+        _auth()
+        w = _wrapper()
+        mem_rel = {"source": {"name": "Priya"}, "target": {"name": "lunch"}, "relations": []}
+        w.context.relations.side_effect = lambda **kw: (
+            {"relations": [mem_rel]} if kw["kind"] == "memory" else {"relations": []}
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "mem-lunch", *argv], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge", "memory"]
+        assert "Priya" in result.stdout
+
+    def test_relations_keep_knowledge_structural_links(self):
+        # A source with only `auxiliary_relations` (source -> comment links) has relations.
+        _auth()
+        answer = {"relations": [], "auxiliary_relations": [{"source": {"name": "doc"}, "target": {"name": "c1"}}]}
+        w = _wrapper(**{"context.relations": answer})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "relations", "kn-doc"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == answer
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge"]
+
+    def test_relations_stop_at_knowledge_when_it_has_relations(self):
+        _auth()
+        rel = {"source": {"name": "Zephyr"}, "target": {"name": "billing"}, "relations": []}
+        w = _wrapper(**{"context.relations": {"relations": [rel]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "kn-zephyr"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge"]
+
+    def test_relations_with_one_kind_makes_one_call(self):
+        _auth()
+        w = _wrapper(**{"context.relations": {"relations": []}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "m1", "--kind", "memory"])
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["memory"]
+
+
+# ── OSS-155: delete finds the kind; errors carry the request id ──────────────
+
+
+def _listing(knowledge=(), memory=()):
+    """A wrapper whose ``context.list`` answers per kind, the way the API does."""
+
+    def answer(**kw):
+        if kw["kind"] == "knowledge":
+            return {"sources": [{"id": i} for i in knowledge if i in kw["ids"]]}
+        return {"user_memories": [{"memory_id": i} for i in memory if i in kw["ids"]]}
+
+    w = _wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})
+    w.context.list.side_effect = answer
+    return w
+
+
+class TestDeleteFindsTheKind:
+    @pytest.mark.parametrize(("knowledge", "memory", "kind"), [((), ("m1",), "memory"), (("m1",), (), "knowledge")])
+    def test_one_kind_holds_the_id(self, knowledge, memory, kind):
+        _auth()
+        w = _listing(knowledge, memory)
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "m1", "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert w.context.delete.call_args.kwargs["kind"] == kind
+
+    def test_ingest_then_delete_pair_works(self):
+        # The pair from the ticket: `ingest -t` stores a memory, `delete` must find it.
+        _auth()
+        w = _listing(memory=("kindtest1",))
+        w.context.ingest.return_value = {"success": True}
+        with _patch_wrapper(w):
+            assert runner.invoke(app, ["ingest", "-t", "kind test", "--source-id", "kindtest1"]).exit_code == 0
+            result = runner.invoke(app, ["delete", "kindtest1", "-y"], env=_WIDE)
+        assert w.context.ingest.call_args.kwargs["kind"] == "memory"
+        assert result.exit_code == 0, result.output
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_an_id_stored_as_both_kinds_deletes_nothing(self):
+        _auth()
+        w = _listing(knowledge=("dup1",), memory=("dup1",))
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "dup1", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "stored both as a knowledge source and as a memory" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_ids_split_across_kinds_delete_nothing(self):
+        _auth()
+        w = _listing(knowledge=("k1",), memory=("m1",))
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "k1", "m1", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Delete each kind with its own --kind" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_an_unknown_id_deletes_nothing(self):
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "ghost", "-y"])
+        assert result.exit_code == 1
+        error = json.loads(result.stderr)["error"]
+        assert "no knowledge source or memory has the id ghost" in error and "pass --kind" in error
+        w.context.delete.assert_not_called()
+
+    def test_unlisted_ids_send_no_delete(self):
+        # Ids not listed yet (not indexed) may be one kind, both kinds, or split
+        # across kinds. Nothing can tell which, so no DELETE is sent for them.
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "k-new", "m-new", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "pass --kind" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_more_than_100_ids_are_looked_up_in_pages(self):
+        _auth()
+        ids = [f"m{i}" for i in range(150)]
+        w = _listing(memory=ids)
+        w.context.delete.return_value = {"success": True, "deleted_count": 150}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", *ids, "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [len(c.kwargs["ids"]) for c in w.context.list.call_args_list] == [100, 50, 100, 50]
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_explicit_kind_skips_the_lookup(self):
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "m1", "--kind", "memory", "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        w.context.list.assert_not_called()
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_explicit_kind_miss_names_the_other_kind(self):
+        _auth()
+        w = _wrapper(**{"context.delete": {"success": False, "deleted_count": 0}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "k", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert "pass --kind memory" in json.loads(result.stderr)["error"]
+
+
+class TestErrorsCarryTheRequestId:
+    def test_noop_delete_prints_the_request_id(self):
+        # The API answers a delete that removed nothing with HTTP 200, so the id
+        # comes from the envelope the wrapper kept, not from an error.
+        _auth()
+        w = _wrapper(**{"context.delete": {"success": False, "deleted_count": 0}})
+        w.last_request_id = "rid-del"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "k", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stderr)["request_id"] == "rid-del"
+
+    def test_partial_delete_json_error_has_the_request_id(self):
+        _auth()
+        answer = {"success": True, "deleted_count": 1, "results": [{"id": "a", "deleted": True}, {"id": "b"}]}
+        w = _wrapper(**{"context.delete": answer})
+        w.last_request_id = "rid-part"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "a", "b", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == answer
+        assert json.loads(result.stderr) == {
+            "success": False,
+            "error": "Not found or not deleted: b",
+            "request_id": "rid-part",
+        }
+
+    @pytest.mark.parametrize("mode", ["json", "human"])
+    def test_ids_with_brackets_reach_the_error_unchanged(self, mode):
+        _auth()
+        answer = {
+            "success": True,
+            "deleted_count": 1,
+            "results": [{"id": "a", "deleted": True}, {"id": "notes[draft]"}],
+        }
+        w = _wrapper(**{"context.delete": answer})
+        argv = ["delete", "a", "notes[draft]", "--kind", "knowledge", "-y"]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", *argv] if mode == "json" else argv, env=_WIDE)
+        assert result.exit_code == 1
+        err = json.loads(result.stderr)["error"] if mode == "json" else result.stderr
+        assert "notes[draft]" in err and "notes\\[draft]" not in err
+
+    def test_failed_file_row_keeps_the_request_id(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "blob").write_text("x")
+        w = _file_wrapper(side_effect={"blob": HydraDBClientError(413, "file too large", request_id="rid-up")})
+        with _patch_wrapper(w):
+            js = runner.invoke(app, ["-o", "json", "ingest", "blob"])
+            human = runner.invoke(app, ["ingest", "blob"], env=_WIDE)
+        assert json.loads(js.stdout)["results"][0]["request_id"] == "rid-up"
+        assert "request id: rid-up" in human.stdout
+
+    def _failing(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        w = _wrapper()
+        w.context.list.side_effect = HydraDBClientError(401, "malformed API key", request_id="rid-1234")
+        return w
+
+    def test_json_error_has_a_request_id_key(self):
+        _auth()
+        with _patch_wrapper(self._failing()):
+            result = runner.invoke(app, ["-o", "json", "list"])
+        assert result.exit_code == 1
+        assert json.loads(result.stderr) == {
+            "success": False,
+            "error": "Authentication failed (HTTP 401): malformed API key Check your API key or run 'hydradb login'.",
+            "request_id": "rid-1234",
+        }
+
+    def test_human_error_prints_the_request_id(self):
+        _auth()
+        with _patch_wrapper(self._failing()):
+            result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "request id: rid-1234" in result.stderr
+
+    def test_an_error_without_an_id_adds_no_key(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        w = _wrapper()
+        w.context.list.side_effect = HydraDBClientError(0, "Could not connect")
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "list"])
+        assert "request_id" not in json.loads(result.stderr)
+
+    @pytest.mark.parametrize(
+        ("headers", "body", "expected"),
+        [
+            ({"X-Request-Id": "from-header"}, {"meta": {"request_id": "from-body"}}, "from-header"),
+            ({}, {"meta": {"request_id": "from-body"}}, "from-body"),
+            (None, {"error": {"message": "x"}}, None),
+        ],
+    )
+    def test_sdk_errors_keep_the_request_id(self, headers, body, expected):
+        from hydra_db.core.api_error import ApiError
+
+        from hydradb_cli.hydra.errors import translate_sdk_error
+
+        err = translate_sdk_error(ApiError(headers=headers, status_code=401, body=body))
+        assert err.request_id == expected

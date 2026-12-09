@@ -60,7 +60,7 @@ def login(
                 wrapper.databases.readiness(database=tid)
             except HydraDBClientError as e:
                 if e.status_code == 401:
-                    print_error("Invalid API key. Authentication failed.")
+                    print_error("Invalid API key. Authentication failed.", request_id=e.request_id)
                 elif e.status_code == 403:
                     validation_warning = (
                         "API key was rejected by the server (HTTP 403). "
@@ -143,7 +143,7 @@ def whoami() -> None:
 
     tenant_id = cfg.get("tenant_id")
     if tenant_id:
-        pairs.append(("Database", f"{tenant_id} [dim]({cfg['tenant_id_source']})[/dim]"))
+        pairs.append(("Database", f"{tenant_id} [dim]({cfg['database_source']})[/dim]"))
     else:
         pairs.append(("Database", "[dim]Not configured[/dim]"))
 
