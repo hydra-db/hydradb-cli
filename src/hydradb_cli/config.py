@@ -240,8 +240,9 @@ def database_env_vars() -> list[str]:
 def database_env_var() -> str | None:
     """Name of the environment variable that sets the database, or ``None``.
 
-    ``get_full_config`` reports it in ``database_source``, so the user can see
-    which variable overrides the database saved in the config file.
+    ``doctor`` and ``login`` use it to tell the user which variable overrides
+    the database saved in the config file, and ``get_full_config`` reports it
+    in ``database_source``.
     """
     names = database_env_vars()
     return names[0] if names else None

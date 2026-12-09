@@ -688,6 +688,8 @@ supported providers appear without upgrading.
 
 Reports your resolved configuration and whether the API is reachable.
 
+The API key and the database show where they come from. `HYDRADB_DATABASE` (old name `HYDRA_DB_TENANT_ID`) overrides the database that `hydradb login` saved, so `doctor` shows `my-db (env: HYDRADB_DATABASE)` when the variable is set, and `my-db (file)` when the value comes from `~/.hydradb/config.json`. `hydradb login --database X` warns when one of these variables is set to a different database.
+
 ```bash
 hydradb doctor
 hydradb -o json doctor

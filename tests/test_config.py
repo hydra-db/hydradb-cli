@@ -16,6 +16,7 @@ from hydradb_cli.config import (
     ENV_TIMEOUT_SECONDS,
     clear_config,
     database_env_var,
+    database_env_vars,
     get_api_key,
     get_base_url,
     get_full_config,
@@ -189,6 +190,67 @@ class TestDeprecatedEnvAliases:
         """§1: a client reads only the legacy prefixes it itself shipped."""
         monkeypatch.setenv("HYDRA_OPENCLAW_API_KEY", "openclaw-key")
         assert get_api_key() is None
+
+
+class TestDatabaseSource:
+    """OSS-189: the user must be able to see WHICH setting chose the database.
+
+    An env var silently beats the database that `login --database` saved, so a
+    bare "env" is not enough: the name of the variable is what the user must unset.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_warnings(self):
+        hydradb_cli.config._warned_env_aliases.clear()
+        yield
+
+    def test_canonical_env_var_is_named(self, clean_config, monkeypatch):
+        save_config(tenant_id="from-file")
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-env"
+        assert cfg["database_source"] == "env: HYDRADB_DATABASE"
+        assert database_env_var() == "HYDRADB_DATABASE"
+
+    def test_deprecated_alias_is_named(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "from-alias")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-alias"
+        assert cfg["database_source"] == "env: HYDRA_DB_TENANT_ID"
+
+    def test_canonical_wins_over_alias_and_is_named(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "from-alias")
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-env"
+        assert cfg["database_source"] == "env: HYDRADB_DATABASE"
+
+    def test_env_vars_lists_every_set_name_in_order(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "a")
+        monkeypatch.setenv("HYDRADB_DATABASE", "b")
+        assert database_env_vars() == ["HYDRADB_DATABASE", "HYDRA_DB_TENANT_ID"]
+
+    def test_file_source(self, clean_config):
+        save_config(database="from-file")
+        assert get_full_config()["database_source"] == "file"
+        assert database_env_var() is None
+
+    def test_empty_env_var_is_not_a_source(self, clean_config, monkeypatch):
+        """An empty variable is ignored by get_database, so it must not be reported."""
+        save_config(database="from-file")
+        monkeypatch.setenv("HYDRADB_DATABASE", "")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-file"
+        assert cfg["database_source"] == "file"
+        assert database_env_var() is None
+
+    def test_no_database(self, clean_config):
+        assert get_full_config()["database_source"] == "none"
+
+    def test_legacy_source_key_unchanged(self, clean_config, monkeypatch):
+        """`tenant_id_source` keeps its old values for scripts that read it."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        assert get_full_config()["tenant_id_source"] == "env"
 
 
 class TestDefaults:
