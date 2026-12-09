@@ -18,6 +18,7 @@ import pytest
 from hydra_db import HydraDB as _SdkHydraDB
 
 from hydradb_cli.hydra import HydraDB
+from tests.e2e.sim.simulator import FIXTURES, route_for
 
 VECTORS_PATH = Path(__file__).parent / "vectors.json"
 
@@ -42,8 +43,15 @@ class Recorder:
         self.content_type = request.headers.get("content-type", "")
         self.params = dict(request.url.params)
         self.body = request.content
-        # A minimal, universally-parseable envelope so SDK response parsing succeeds.
-        return httpx.Response(200, json={"success": True, "data": {}, "meta": {}})
+        # Answer with the API's real response for this endpoint, recorded by
+        # tests/e2e/sim/record.py. The SDK parses it with its response model, and
+        # newer SDK releases make fields such as ``database`` required, so a
+        # made-up body like ``{"data": {}}`` fails there (OSS-186).
+        route = route_for(self.method, self.path)
+        if route is None:
+            return httpx.Response(599, text=f"no recorded response for {self.method} {self.path}")
+        fixture = FIXTURES[route[2]]
+        return httpx.Response(fixture["status"], json=fixture["body"])
 
     # -- extraction helpers ---------------------------------------------------
 
