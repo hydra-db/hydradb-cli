@@ -372,6 +372,54 @@ class TestIngest:
         assert "rejected" in result.stdout
         assert "knowledge ingest failed" in result.stderr
 
+    def test_queued_accept_exits_zero_even_when_the_message_mentions_errored(self):
+        """A 202 accept is success. The body says to poll until indexing_status is errored."""
+        _auth()
+        response = {
+            "failed_count": 0,
+            "success_count": 1,
+            "success": True,
+            "message": (
+                "Knowledge uploaded successfully. Ingestion is asynchronous: poll until "
+                "indexing_status reaches a terminal state (completed or errored)."
+            ),
+            "results": [{"id": "k1", "status": "queued", "error": None}],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--kind", "knowledge", "--text", "notes"])
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == response
+
+    def test_failed_count_does_not_echo_the_accept_message(self):
+        _auth()
+        message = "Knowledge uploaded successfully. Poll until indexing_status is completed or errored."
+        response = {"success_count": 0, "failed_count": 1, "message": message, "results": []}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--text", "nope"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["message"] == message
+        assert "uploaded successfully" not in result.stderr
+        assert "1 memory item(s) failed" in result.stderr
+
+    def test_memory_human_does_not_claim_added_when_nothing_was_stored(self):
+        _auth()
+        response = {
+            "success_count": 0,
+            "failed_count": 1,
+            "results": [{"id": "id[1]", "status": "failed", "error": "[green]stored[/green]"}],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", "[green]ok[/green]"], env=_WIDE)
+        assert result.exit_code == 1
+        flat = " ".join(result.stdout.split())
+        assert "Memory was not stored" in flat
+        assert "Memory added" not in flat
+        assert "[green]stored[/green]" in flat
+        assert "[green]ok[/green]" in flat
+
     def test_deprecated_knowledge_upload_text_exits_nonzero_on_failed_item(self):
         _auth()
         response = {"results": [{"id": "k1", "status": "failed", "error": "rejected"}]}

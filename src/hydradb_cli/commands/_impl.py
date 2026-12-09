@@ -347,20 +347,19 @@ def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
     and the reason goes to stderr, so a pipeline checking ``$?`` cannot treat
     a rejected write as a success.
     """
-    if not _ingest_reports_failure(result):
+    if not isinstance(result, dict) or not _ingest_reports_failure(result):
         return
-    assert isinstance(result, dict)
     reasons: list[str] = []
     for item in _rejected_ingest_items(result):
         sid = item.get("source_id") or item.get("id") or "item"
         error = item.get("error")
         status = str(item.get("status") or "failed")
         reasons.append(f"{sid}: {error}" if error else f"{sid}: status={status}")
+    # ``message`` is not a failure reason. A real accept body uses it for the
+    # "uploaded successfully … poll indexing_status" note, including the word
+    # "errored", so copying it to stderr would report a rejection as a success.
     failed_count = _positive_count(result.get("failed_count", 0))
-    if failed_count > len(reasons):
-        message = result.get("message") or f"{failed_count} {kind} item(s) failed"
-        reasons.append(str(message))
-    if not reasons:
+    if failed_count > len(reasons) or not reasons:
         reasons.append(f"{failed_count} {kind} item(s) failed")
     # soft_wrap keeps the server's reason on one line, the way request ids are
     # printed: a wrapped "upsert is / false" is not something a script can match.
@@ -379,18 +378,24 @@ def _format_ingest_memory(r: dict, text: str):
     failed = _ingest_reports_failure(r)
     status = "green" if not failed else "yellow"
     mark = "✓" if not failed else "!"
-    lines = [
-        f"[{status}]{mark}[/{status}] Memory added ({success_count} success, {failed_count} failed)",
-        f'[dim]"{preview}"[/dim]',
-    ]
-    for item in r.get("results", []):
+    if failed and not _positive_count(success_count):
+        headline = f"[{status}]{mark}[/{status}] Memory was not stored ({failed_count} failed)"
+    else:
+        headline = f"[{status}]{mark}[/{status}] Memory added ({success_count} success, {failed_count} failed)"
+    lines = [headline, f'[dim]"{escape(preview)}"[/dim]']
+    results = r.get("results")
+    if not isinstance(results, list):
+        return Panel("\n".join(lines), border_style=status, padding=(0, 1))
+    for item in results:
+        if not isinstance(item, dict):
+            continue
         # v2 returns `id`; keep `source_id` as a fallback so neither renders "unknown".
         sid = item.get("source_id") or item.get("id", "unknown")
         item_status = item.get("status", "unknown")
         error = item.get("error")
-        lines.append(f"[cyan]Source ID:[/cyan] {sid} [dim]({item_status})[/dim]")
+        lines.append(f"[cyan]Source ID:[/cyan] {escape(str(sid))} [dim]({escape(str(item_status))})[/dim]")
         if error:
-            lines.append(f"[red]Error:[/red] {error}")
+            lines.append(f"[red]Error:[/red] {escape(str(error))}")
     return Panel("\n".join(lines), border_style=status, padding=(0, 1))
 
 
@@ -462,24 +467,31 @@ def do_ingest_knowledge_text(
     def fmt(r: dict):
         preview = text[:80] + "..." if len(text) > 80 else text
         failed = _ingest_reports_failure(r)
+        shown = escape(preview)
+        database = escape(str(tid))
         if failed:
             lines = [
                 (
-                    f"[yellow]![/yellow] Knowledge source rejected for database [bold]{tid}[/bold]"
+                    f"[yellow]![/yellow] Knowledge source rejected for database [bold]{database}[/bold]"
                     f" ({_reported_failed_count(r)} failed)"
                 ),
-                f'[dim]"{preview}"[/dim]',
+                f'[dim]"{shown}"[/dim]',
             ]
             border = "yellow"
         else:
             lines = [
-                f"[green]✓[/green] Knowledge source uploaded to database [bold]{tid}[/bold]",
-                f'[dim]"{preview}"[/dim]',
+                f"[green]✓[/green] Knowledge source uploaded to database [bold]{database}[/bold]",
+                f'[dim]"{shown}"[/dim]',
             ]
             border = "green"
-        for item in r.get("results", []):
+        results = r.get("results")
+        if not isinstance(results, list):
+            return Panel("\n".join(lines), border_style=border, padding=(0, 1))
+        for item in results:
+            if not isinstance(item, dict):
+                continue
             sid = item.get("source_id") or item.get("id", "unknown")
-            line = f"[cyan]Source ID:[/cyan] {sid}"
+            line = f"[cyan]Source ID:[/cyan] {escape(str(sid))}"
             item_status = item.get("status")
             if item_status:
                 line += f" [dim]({escape(str(item_status))})[/dim]"
