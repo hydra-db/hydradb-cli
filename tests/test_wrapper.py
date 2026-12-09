@@ -637,12 +637,36 @@ class TestRotateCredentialsSdkRename:
         assert (cid, refresh_token) == ("c1", "r")
         assert request_options["additional_body_parameters"] == {"id": "acct-1", "request_options": "x"}
 
+    def test_a_null_credential_field_is_sent_as_null(self):
+        """A null ``refresh_token`` is a value from the user's JSON. On 2.1.8 it
+        must reach the body as null, as on 2.1.7, and not become a missing
+        required keyword (``_invoke`` drops None keywords)."""
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
+                return {}
+
+        creds = {"refresh_token": None, "access_token": "x"}
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
+        assert seen["called"] == (..., {"refresh_token": None, "access_token": "x"})
+
     def test_installed_sdk_sends_the_credentials_as_the_body(self):
         captured = {}
         w = _wrapper_with_response({}, captured=captured)
         creds = {"refresh_token": "r", "client_id": "i", "id": "acct-1", "request_options": "x"}
         w.connectors.rotate_credentials("c1", credentials=creds)
         assert captured["request"].url.path.endswith("/connectors/c1/credentials")
+        assert json.loads(captured["request"].content) == creds
+
+    def test_installed_sdk_sends_a_null_refresh_token_as_null(self):
+        captured = {}
+        w = _wrapper_with_response({}, captured=captured)
+        creds = {"refresh_token": None, "access_token": "x"}
+        w.connectors.rotate_credentials("c1", credentials=creds)
         assert json.loads(captured["request"].content) == creds
 
 

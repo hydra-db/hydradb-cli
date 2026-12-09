@@ -1048,12 +1048,17 @@ class _Connectors(_Resource):
                     named, extra = {"request": credentials}, {}
                 else:
                     named, extra = _split_body(fn, credentials)
+                    # A JSON null is a value the user sent, but ``_invoke`` drops
+                    # None keywords. Send it in the extra body, where the SDK
+                    # keeps it as null, as 2.1.7 does.
+                    for field in [k for k, v in named.items() if v is None]:
+                        extra[field] = named.pop(field)
                     # A required keyword the credentials do not hold goes as
                     # ``...``, the SDK's "omitted" value, which it leaves out of
                     # the body. The body then holds the credentials and nothing else.
-                    for name, p in params.items():
-                        if p.kind is p.KEYWORD_ONLY and p.default is p.empty and name not in named:
-                            named[name] = ...
+                    for param, p in params.items():
+                        if p.kind is p.KEYWORD_ONLY and p.default is p.empty and param not in named:
+                            named[param] = ...
                 resp = self._invoke_write(fn, connector_id, extra_body=extra, **named)
                 return _unwrap(resp)
         # A rename we have not seen. Say so plainly instead of failing with a
