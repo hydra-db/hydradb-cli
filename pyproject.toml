@@ -59,7 +59,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "conformance"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 markers = [
     "live: drives the real CLI against a real HydraDB API; skipped unless HYDRADB_E2E=1",
     "scenario(id, covers, finding): a live e2e scenario id and the commands it exercises",

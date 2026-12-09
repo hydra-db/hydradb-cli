@@ -63,7 +63,7 @@ def login(
                 wrapper.databases.readiness(database=tid)
             except HydraDBClientError as e:
                 if e.status_code == 401:
-                    print_error("Invalid API key. Authentication failed.")
+                    print_error("Invalid API key. Authentication failed.", request_id=e.request_id)
                 elif e.status_code == 403:
                     validation_warning = (
                         "API key was rejected by the server (HTTP 403). "
