@@ -1,6 +1,7 @@
 """Tests for hydradb_cli.config module."""
 
 import json
+import os
 
 import pytest
 import typer
@@ -297,6 +298,78 @@ class TestGetFullConfig:
         cfg = get_full_config()
         assert cfg["api_key_source"] == "none"
         assert cfg["tenant_id_source"] == "none"
+
+
+class TestDatabaseSourceNamesTheVariable:
+    """OSS-199: `database_source` names the variable that set the database.
+
+    A bare "env" did not say whether HYDRADB_DATABASE or its old name
+    HYDRA_DB_TENANT_ID won, so the user could not tell which one to unset.
+    `tenant_id_source` keeps its old values for scripts that read it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_warnings(self):
+        hydradb_cli.config._warned_env_aliases.clear()
+        yield
+
+    # (env, database in the file, resolved database, database_source, tenant_id_source)
+    CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "file-db", "new-db", "env: HYDRADB_DATABASE", "env"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "file-db", "old-db", "env: HYDRA_DB_TENANT_ID", "env"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "new-db",
+            "env: HYDRADB_DATABASE",
+            "env",
+        ),
+        "empty_canonical_falls_to_alias": (
+            {"HYDRADB_DATABASE": "", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "old-db",
+            "env: HYDRA_DB_TENANT_ID",
+            "env",
+        ),
+        "empty_canonical_falls_to_file": ({"HYDRADB_DATABASE": ""}, "file-db", "file-db", "file", "file"),
+        "empty_alias_is_not_a_source": ({"HYDRA_DB_TENANT_ID": ""}, None, None, "none", "none"),
+        "file_only": ({}, "my-db", "my-db", "file", "file"),
+        "nothing_set": ({}, None, None, "none", "none"),
+    }
+
+    @pytest.mark.parametrize(
+        ("env", "file_db", "database", "database_source", "tenant_id_source"),
+        list(CASES.values()),
+        ids=list(CASES),
+    )
+    def test_source_matches_what_get_database_used(
+        self, clean_config, monkeypatch, env, file_db, database, database_source, tenant_id_source
+    ):
+        if file_db:
+            save_config(database=file_db)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == database
+        assert cfg["database_source"] == database_source
+        assert cfg["tenant_id_source"] == tenant_id_source
+        # The variable named is the one get_database() took its value from.
+        name = database_env_var()
+        if name:
+            assert database_source == f"env: {name}"
+            assert os.environ[name] == cfg["tenant_id"]
+        else:
+            assert not database_source.startswith("env")
+
+    def test_follows_the_alias_table_not_a_copy(self, clean_config, monkeypatch):
+        """The helper reads the same alias list as get_database, so a new alias is named too."""
+        monkeypatch.setitem(
+            hydradb_cli.config._DEPRECATED_ENV_ALIASES, ENV_TENANT_ID, ["HYDRA_DB_TENANT_ID", "HYDRA_DB_TEST_DATABASE"]
+        )
+        monkeypatch.setenv("HYDRA_DB_TEST_DATABASE", "extra-db")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "extra-db"
+        assert cfg["database_source"] == "env: HYDRA_DB_TEST_DATABASE"
 
 
 class TestCorruptConfig:

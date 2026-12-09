@@ -9,6 +9,7 @@
 ### Fixed
 
 - **`doctor` and `login` now show when an environment variable chooses the database (OSS-189).** `HYDRADB_DATABASE`, or its old name `HYDRA_DB_TENANT_ID`, overrides the database in `~/.hydradb/config.json`. `login --database X` printed `Database: X` and `doctor` showed the other database, with no reason. Now `doctor` shows the source of the database, for example `sg-db (env: HYDRADB_DATABASE)` or `sg-financialsdb (file)`, and `-o json doctor` has a `database_source` key. `login --database X` warns when one of these variables is set to a different value, and `-o json login` puts the warning in a `database_warning` key.
+- **`whoami` and `config show` name the variable that sets the database (OSS-199).** They printed only `(env)`, so with both `HYDRADB_DATABASE` and its old name `HYDRA_DB_TENANT_ID` set, you could not tell which one was in use or which one to unset. They now print `new-db (env: HYDRADB_DATABASE)`, `old-db (env: HYDRA_DB_TENANT_ID)` or `my-db (file)`. The `-o json` output of `whoami`, `config show` and `doctor` has a new `database_source` key with the same value, or `none`. `tenant_id_source` keeps its old values.
 
 ## 0.2.3 - 2026-11-28
 

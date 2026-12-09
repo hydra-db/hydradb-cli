@@ -1794,6 +1794,87 @@ class TestAuthAndConfig:
         assert "sub_tenant_id" in data
 
 
+class TestWhoamiAndConfigShowNameTheDatabaseVariable:
+    """OSS-199: `whoami` and `config show` name the variable that set the database.
+
+    Both printed only "(env)". With HYDRADB_DATABASE and its old name
+    HYDRA_DB_TENANT_ID both set, the user could not tell which one to unset.
+    """
+
+    COMMANDS = {"whoami": ["whoami"], "config_show": ["config", "show"]}
+
+    @pytest.fixture(params=list(COMMANDS.values()), ids=list(COMMANDS))
+    def command(self, request):
+        return request.param
+
+    # (env, the database row's value as printed). The config file holds "file-db".
+    HUMAN_CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "new-db (env: HYDRADB_DATABASE)"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "old-db (env: HYDRA_DB_TENANT_ID)"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "new-db (env: HYDRADB_DATABASE)",
+        ),
+        "empty_canonical_falls_to_alias": (
+            {"HYDRADB_DATABASE": "", "HYDRA_DB_TENANT_ID": "old-db"},
+            "old-db (env: HYDRA_DB_TENANT_ID)",
+        ),
+        "file_only": ({}, "file-db (file)"),
+    }
+
+    @pytest.mark.parametrize(("env", "expected"), list(HUMAN_CASES.values()), ids=list(HUMAN_CASES))
+    def test_human_output_names_the_source(self, monkeypatch, command, env, expected):
+        save_config(api_key="k-abcdef1234567890", database="file-db")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        result = runner.invoke(app, command, env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.stdout)
+        assert expected in out
+        assert "(env)" not in out
+        # The losing variable's value is never shown as the database.
+        if expected.startswith("new-db"):
+            assert "old-db" not in out
+
+    def test_nothing_set_says_not_configured(self, command):
+        result = runner.invoke(app, command, env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.stdout)
+        assert ("Database Not configured" if command == ["whoami"] else "database (not set)") in out
+
+    # (env, database in the file, database_source, tenant_id_source)
+    JSON_CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "file-db", "env: HYDRADB_DATABASE", "env"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "file-db", "env: HYDRA_DB_TENANT_ID", "env"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "env: HYDRADB_DATABASE",
+            "env",
+        ),
+        "file_only": ({}, "file-db", "file", "file"),
+        "nothing_set": ({}, None, "none", "none"),
+    }
+
+    @pytest.mark.parametrize(
+        ("env", "file_db", "database_source", "tenant_id_source"), list(JSON_CASES.values()), ids=list(JSON_CASES)
+    )
+    def test_json_adds_database_source_and_keeps_old_keys(
+        self, monkeypatch, command, env, file_db, database_source, tenant_id_source
+    ):
+        if file_db:
+            save_config(database=file_db)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        result = runner.invoke(app, ["--output", "json", *command])
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)
+        assert data["database_source"] == database_source
+        assert data["tenant_id_source"] == tenant_id_source
+        old_keys = {"api_key", "tenant_id", "sub_tenant_id", "base_url", "config_file", "api_key_source"}
+        assert old_keys <= set(data)
+
+
 class TestScopeFlags:
     """Canonical --database/--collection (CONTRACT §1); --tenant-id/--sub-tenant-id warn.
 
