@@ -1,12 +1,15 @@
 """Authentication commands: login, logout, whoami."""
 
+import os
 import sys
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
 from hydradb_cli.config import (
     clear_config,
+    database_env_vars,
     get_full_config,
     save_config,
 )
@@ -60,7 +63,7 @@ def login(
                 wrapper.databases.readiness(database=tid)
             except HydraDBClientError as e:
                 if e.status_code == 401:
-                    print_error("Invalid API key. Authentication failed.")
+                    print_error("Invalid API key. Authentication failed.", request_id=e.request_id)
                 elif e.status_code == 403:
                     validation_warning = (
                         "API key was rejected by the server (HTTP 403). "
@@ -84,18 +87,36 @@ def login(
 
     save_config(api_key=api_key, database=tid, collection=stid, base_url=base_url)
 
+    # An env var beats the config file, so the database saved above is not the
+    # one commands will use. Say so, or `ingest` writes to the other database.
+    database_warning: str | None = None
+    env_vars = database_env_vars()
+    if tid and env_vars and os.environ[env_vars[0]] != tid:
+        env_value = os.environ[env_vars[0]]
+        # Name every variable that would still win after the first is unset:
+        # with HYDRADB_DATABASE gone, HYDRA_DB_TENANT_ID takes over.
+        to_unset = " and ".join(name for name in env_vars if os.environ[name] != tid)
+        database_warning = (
+            f"{env_vars[0]}={env_value} is set in your environment and overrides this database, "
+            f"so commands will use '{env_value}'. To use '{tid}', unset {to_unset} "
+            "or pass --database on each command."
+        )
+
     def fmt(r: dict):
         lines = [
             "[green]✓[/green] Logged in to HydraDB",
             "  [dim]Credentials saved to ~/.hydradb/config.json[/dim]",
         ]
+        # escape(): a name such as "x[/red]" is text, not Rich markup.
         if tid:
-            lines.append(f"  [cyan]Database:[/cyan] {tid}")
+            lines.append(f"  [cyan]Database:[/cyan] {escape(tid)}")
+        if database_warning:
+            lines.append(f"\n  [yellow]![/yellow] {escape(database_warning)}")
         if validation_warning:
-            lines.append(f"\n  [yellow]![/yellow] {validation_warning}")
+            lines.append(f"\n  [yellow]![/yellow] {escape(validation_warning)}")
         return Panel(
             "\n".join(lines),
-            border_style="green" if not validation_warning else "yellow",
+            border_style="yellow" if (validation_warning or database_warning) else "green",
             padding=(0, 1),
         )
 
@@ -109,6 +130,8 @@ def login(
     }
     if validation_warning:
         result["warning"] = validation_warning
+    if database_warning:
+        result["database_warning"] = database_warning
     print_result(result, fmt)
 
 

@@ -245,11 +245,13 @@ class TestIngest:
         f2 = tmp_path / "b.txt"
         f1.write_text("aaa")
         f2.write_text("bbb")
-        w = _wrapper(**{"context.ingest": {"success_count": 1, "failed_count": 0, "results": []}})
+        w = _file_wrapper()
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", str(f1), str(f2)])
         assert result.exit_code == 0, result.output
-        assert w.context.ingest.call_count == 2
+        # OSS-162: both files go in one request.
+        assert w.context.ingest.call_count == 1
+        assert [d[0] for d in _documents(w.context.ingest.call_args.kwargs)] == ["a.txt", "b.txt"]
 
     def test_ingest_empty_text_fails(self):
         _auth()
@@ -332,34 +334,54 @@ class TestIngest:
 
 
 def _file_wrapper(results=None, existing=(), side_effect=None):
-    """A wrapper whose single-file ingest answers like the API: one result per call.
+    """A wrapper whose file ingest answers like the API: one result per file sent.
 
     ``results`` maps a file label to the result item the API returns for it
-    (default: queued). ``existing`` are the ids ``context.list`` reports as stored.
+    (default: queued). ``side_effect`` maps a label to an error that refuses the
+    whole request that carries it. ``existing`` are the ids ``context.list``
+    reports as stored.
     """
     w = MagicMock()
     w.context.list.return_value = {"sources": [{"id": i} for i in existing]}
 
     def ingest(**kw):
-        name = kw["documents"][0]
-        sid = json.loads(kw["document_metadata"])[0]["id"]
-        if side_effect and name in side_effect:
-            raise side_effect[name]
-        item = {"id": sid, "filename": name.rsplit("/", 1)[-1], "status": "queued", "error": None, "error_code": None}
-        item.update((results or {}).get(name, {}))
-        failed = item["status"] == "failed"
-        return {"success_count": 0 if failed else 1, "failed_count": 1 if failed else 0, "results": [item]}
+        docs = _documents(kw)
+        metas = json.loads(kw["document_metadata"])
+        assert len(metas) == len(docs)
+        for name, _fh, _ctype in docs:
+            if side_effect and name in side_effect:
+                raise side_effect[name]
+        items = []
+        for (name, _fh, _ctype), meta in zip(docs, metas, strict=True):
+            item = {
+                "id": meta["id"],
+                "filename": name.rsplit("/", 1)[-1],
+                "status": "queued",
+                "error": None,
+                "error_code": None,
+            }
+            item.update((results or {}).get(name, {}))
+            items.append(item)
+        failed = sum(1 for i in items if i["status"] == "failed")
+        return {"success_count": len(items) - failed, "failed_count": failed, "results": items}
 
     w.context.ingest.side_effect = ingest
     return w
+
+
+def _documents(kw: dict) -> list[tuple]:
+    """The files of one ingest call, as a list whether one file or several were sent."""
+    docs = kw["documents"]
+    return [docs] if isinstance(docs, tuple) else list(docs)
 
 
 def _sent(w) -> dict[str, dict]:
     """Per uploaded file label: the content type and the document_metadata item sent."""
     out = {}
     for call in w.context.ingest.call_args_list:
-        name, _fh, ctype = call.kwargs["documents"]
-        out[name] = {"content_type": ctype, "meta": json.loads(call.kwargs["document_metadata"])[0]}
+        metas = json.loads(call.kwargs["document_metadata"])
+        for (name, _fh, ctype), meta in zip(_documents(call.kwargs), metas, strict=True):
+            out[name] = {"content_type": ctype, "meta": meta}
     return out
 
 
@@ -508,7 +530,7 @@ class TestFileIngest:
         with _patch_wrapper(w):
             result = runner.invoke(app, ["ingest", "blob", "docs/README.md"], env=_WIDE)
         assert result.exit_code == 1
-        assert w.context.ingest.call_count == 2
+        assert w.context.ingest.call_count == 1
         blob_line = next(line for line in _lines(result) if "blob" in line)
         assert "errored" in blob_line and "isn't supported" in blob_line
         # The refused file was not stored, so no id is offered for it.
@@ -527,6 +549,8 @@ class TestFileIngest:
         rows = json.loads(result.stdout)["results"]
         assert rows[0]["status"] == "failed" and "413" in rows[0]["error"]
         assert rows[1]["status"] == "queued"
+        # The refused batch is sent again one file at a time to find the bad file.
+        assert w.context.ingest.call_count == 3
 
     def test_an_auth_error_stops_the_batch(self, tmp_path, monkeypatch):
         from hydradb_cli.hydra import HydraDBClientError
@@ -636,6 +660,180 @@ class TestFileIngest:
         f = tmp_path / "noext"
         f.write_bytes(b"a" * (_SNIFF_BYTES - len(tail)) + tail + b"more")
         assert _looks_like_utf8_text(f) is is_text
+
+    # ── OSS-162: several files to a request ──────────────────────────────────
+
+    def _many(self, tmp_path, monkeypatch, n):
+        monkeypatch.chdir(tmp_path)
+        names = [f"n{i:02d}.txt" for i in range(n)]
+        for name in names:
+            (tmp_path / name).write_text(f"note {name}")
+        return names
+
+    def test_files_are_sent_in_batches_of_at_most_20(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 45)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 0, result.output
+        sizes = [len(_documents(c.kwargs)) for c in w.context.ingest.call_args_list]
+        assert sizes == [20, 20, 5]
+        rows = json.loads(result.stdout)["results"]
+        assert [r["file"] for r in rows] == names
+        assert all(r["status"] == "queued" and r["id"] for r in rows)
+
+    def test_a_batch_stays_under_the_byte_cap(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands import _impl
+
+        monkeypatch.setattr(_impl, "_BATCH_MAX_BYTES", 25)
+        names = self._many(tmp_path, monkeypatch, 4)  # 12 bytes each
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            assert runner.invoke(app, ["ingest", *names]).exit_code == 0
+        assert [len(_documents(c.kwargs)) for c in w.context.ingest.call_args_list] == [2, 2]
+
+    def test_results_are_matched_by_id_not_position(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        w = _file_wrapper(results={"n01.txt": {"status": "failed", "error": "bad format"}})
+        inner = w.context.ingest.side_effect
+
+        def reversed_results(**kw):
+            out = inner(**kw)
+            out["results"] = list(reversed(out["results"]))
+            return out
+
+        w.context.ingest.side_effect = reversed_results
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "failed" and rows["n01.txt"]["error"] == "bad format"
+        assert rows["n00.txt"]["status"] == rows["n02.txt"]["status"] == "queued"
+
+    def test_a_5xx_fails_its_batch_without_a_resend_and_the_next_batch_goes_on(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        names = self._many(tmp_path, monkeypatch, 25)
+        _auth()
+        w = _file_wrapper(side_effect={"n03.txt": HydraDBClientError(502, "bad gateway")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        # The first batch may have been stored: it is not sent again.
+        assert w.context.ingest.call_count == 2
+        rows = json.loads(result.stdout)["results"]
+        assert all(r["status"] == "failed" and "502" in r["error"] and r["id"] is None for r in rows[:20])
+        assert all(r["status"] == "queued" for r in rows[20:])
+        assert "20 failed of 25 file(s)" in result.stderr
+
+    def test_a_4xx_batch_is_resent_one_file_at_a_time(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        names = self._many(tmp_path, monkeypatch, 4)
+        _auth()
+        w = _file_wrapper(side_effect={"n02.txt": HydraDBClientError(400, "bad file")})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        assert w.context.ingest.call_count == 1 + 4
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n02.txt"]["status"] == "failed" and "400" in rows["n02.txt"]["error"]
+        assert [rows[n]["status"] for n in ("n00.txt", "n01.txt", "n03.txt")] == ["queued"] * 3
+
+    def test_a_read_error_at_send_time_skips_only_that_file(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        real_read_bytes = Path.read_bytes
+
+        def read_bytes(self):
+            if self.name == "n01.txt":
+                raise OSError(5, "Input/output error")
+            return real_read_bytes(self)
+
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        assert list(_sent(w)) == ["n00.txt", "n02.txt"]
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "skipped" and "Input/output error" in rows["n01.txt"]["error"]
+        assert rows["n00.txt"]["status"] == rows["n02.txt"]["status"] == "queued"
+
+    def test_a_content_type_probe_error_skips_only_that_file(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands import _impl
+
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "notes.txt").write_text("notes")
+        (tmp_path / "Dockerfile").write_text("FROM x")
+        real = _impl._looks_like_utf8_text
+
+        def probe(path):
+            if path.name == "Dockerfile":
+                raise OSError(5, "Input/output error")
+            return real(path)
+
+        monkeypatch.setattr(_impl, "_looks_like_utf8_text", probe)
+        _auth()
+        w = _file_wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "notes.txt", "Dockerfile"])
+        assert result.exit_code == 1, result.output
+        assert list(_sent(w)) == ["notes.txt"]
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["Dockerfile"]["status"] == "skipped" and "Input/output error" in rows["Dockerfile"]["error"]
+
+    def test_a_result_is_used_once_and_an_unmatched_file_fails(self, tmp_path, monkeypatch):
+        """Reordered results with an id-less failure must not hand one result to two files."""
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {
+            "results": [
+                {"id": file_source_id("n01.txt"), "status": "queued"},
+                {"id": None, "status": "failed", "error": "bad format"},
+            ]
+        }
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n01.txt"]["status"] == "queued"
+        # The one result left over goes to the one file left over.
+        assert rows["n00.txt"]["status"] == "failed" and rows["n00.txt"]["error"] == "bad format"
+
+    def test_fewer_results_than_files_fails_the_files_without_one(self, tmp_path, monkeypatch):
+        from hydradb_cli.commands._impl import file_source_id
+
+        names = self._many(tmp_path, monkeypatch, 3)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {"results": [{"id": file_source_id("n02.txt"), "status": "queued"}, {}]}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 1
+        rows = {r["file"]: r for r in json.loads(result.stdout)["results"]}
+        assert rows["n02.txt"]["status"] == "queued"
+        assert {rows["n00.txt"]["status"], rows["n01.txt"]["status"]} == {"failed"}
+        assert "no result for this file" in rows["n00.txt"]["error"]
+
+    def test_an_answer_without_results_reads_as_queued(self, tmp_path, monkeypatch):
+        names = self._many(tmp_path, monkeypatch, 2)
+        _auth()
+        w = MagicMock()
+        w.context.list.return_value = {"sources": []}
+        w.context.ingest.return_value = {}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", *names])
+        assert result.exit_code == 0, result.output
+        assert {r["status"] for r in json.loads(result.stdout)["results"]} == {"queued"}
 
     def test_root_without_files_is_refused(self):
         _auth()
@@ -1036,7 +1234,7 @@ class TestDeleteReportsTheRealCount:
     def test_partial_delete_says_how_many_and_which_and_exits_1(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 1
         assert "Deleted 1 of 2" in result.stdout
         assert "Deleted 2" not in result.output
@@ -1045,7 +1243,7 @@ class TestDeleteReportsTheRealCount:
     def test_partial_delete_json_keeps_the_api_answer_on_stdout(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": self._PARTIAL})):
-            result = runner.invoke(app, ["-o", "json", "delete", _ID_A, _ID_B, "--yes"])
+            result = runner.invoke(app, ["-o", "json", "delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"])
         assert result.exit_code == 1
         assert json.loads(result.stdout) == self._PARTIAL
 
@@ -1053,14 +1251,14 @@ class TestDeleteReportsTheRealCount:
         _auth()
         answer = {"success": True, "deleted_count": 2, "results": [{"id": i, "deleted": True} for i in (_ID_A, _ID_B)]}
         with _patch_wrapper(_wrapper(**{"context.delete": answer})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 0, result.output
         assert "Deleted 2 knowledge source(s)" in result.stdout
 
     def test_a_short_count_without_results_is_still_partial(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
-            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, _ID_B, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 1
         assert "Deleted 1 of 2" in result.stdout
         assert "did not say which" in result.stderr
@@ -1068,7 +1266,7 @@ class TestDeleteReportsTheRealCount:
     def test_an_answer_without_results_falls_back_to_deleted_count(self):
         _auth()
         with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})):
-            result = runner.invoke(app, ["delete", _ID_A, "--yes"], env=_WIDE)
+            result = runner.invoke(app, ["delete", _ID_A, "--kind", "knowledge", "--yes"], env=_WIDE)
         assert result.exit_code == 0
         assert "Deleted 1 knowledge source(s)" in result.stdout
 
@@ -1378,6 +1576,50 @@ class TestDoctor:
         assert result.exit_code == 0
         assert "yes" in result.output.lower()
 
+    # OSS-189: doctor names where the database comes from, like it does for the key.
+    def test_doctor_names_env_var_that_sets_database(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-db (env: HYDRADB_DATABASE)" in _flat(result.output)
+
+    def test_doctor_names_deprecated_alias(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-db (env: HYDRA_DB_TENANT_ID)" in _flat(result.stdout)
+
+    def test_doctor_shows_file_source(self):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0
+        assert "sg-financialsdb (file)" in _flat(result.output)
+
+    def test_doctor_shows_markup_like_database_as_text(self, monkeypatch):
+        """An env value is free text; Rich must not parse it (it raised MarkupError)."""
+        save_config(api_key="k-abcdef1234567890")
+        monkeypatch.setenv("HYDRADB_DATABASE", "x[/red]")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["doctor"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "x[/red] (env: HYDRADB_DATABASE)" in _flat(result.output)
+
+    def test_doctor_json_has_database_source(self, monkeypatch):
+        save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            result = runner.invoke(app, ["--output", "json", "doctor"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["tenant_id"] == "sg-db"
+        assert data["database_source"] == "env: HYDRADB_DATABASE"
+        assert data["tenant_id_source"] == "env"
+
 
 class TestDeprecatedAliases:
     """Every legacy command still works and warns once, naming its replacement."""
@@ -1567,6 +1809,101 @@ class TestAuthAndConfig:
         result = runner.invoke(app, ["login", "--api-key", ""])
         assert result.exit_code != 0
 
+    # OSS-189: login must say when an env var overrides the database it saved.
+    def _login(self, *args):
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": True}}})
+        with patch("hydradb_cli.commands.auth.build_wrapper", return_value=w):
+            return runner.invoke(
+                app, [*args, "login", "--api-key", "k-abcdef1234567890", "--database", "sg-fin"], env=_WIDE
+            )
+
+    def test_login_warns_when_env_database_overrides(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        result = self._login()
+        assert result.exit_code == 0
+        out = _flat(result.output)
+        assert "HYDRADB_DATABASE=sg-db" in out
+        assert "unset HYDRADB_DATABASE" in out
+        # The saved value is still the one the user asked for.
+        assert json.loads(hydradb_cli.config.CONFIG_FILE.read_text())["database"] == "sg-fin"
+
+    def test_login_warns_for_deprecated_alias(self, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-db")
+        result = self._login()
+        assert result.exit_code == 0
+        assert "HYDRA_DB_TENANT_ID=sg-db" in _flat(result.stdout)
+
+    def test_login_warning_names_every_variable_to_unset(self, monkeypatch):
+        """Unsetting only HYDRADB_DATABASE would let HYDRA_DB_TENANT_ID win next."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "prod")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "prod")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        warning = json.loads(result.stdout)["database_warning"]
+        assert "HYDRADB_DATABASE=prod" in warning
+        assert "unset HYDRADB_DATABASE and HYDRA_DB_TENANT_ID" in warning
+
+    def test_login_warning_skips_alias_that_already_matches(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "prod")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "sg-fin")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        warning = json.loads(result.stdout)["database_warning"]
+        assert "unset HYDRADB_DATABASE or pass --database" in warning
+        assert "HYDRA_DB_TENANT_ID" not in warning
+
+    def test_login_no_warning_when_winning_env_matches(self, monkeypatch):
+        """The alias differs, but the canonical name wins and matches: nothing to warn."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-fin")
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "prod")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_shows_markup_like_values_as_text(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "y[/red]")
+        result = self._login()
+        assert result.exit_code == 0, result.output
+        assert "HYDRADB_DATABASE=y[/red]" in _flat(result.output)
+
+    def test_login_validation_warning_shows_markup_like_name_as_text(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        w = MagicMock()
+        w.databases.readiness.side_effect = HydraDBClientError(404, "Not found")
+        with patch("hydradb_cli.commands.auth.build_wrapper", return_value=w):
+            result = runner.invoke(
+                app, ["login", "--api-key", "k-abcdef1234567890", "--database", "x[/red]"], env=_WIDE
+            )
+        assert result.exit_code == 0, result.output
+        assert "Could not validate against database 'x[/red]' (HTTP 404)" in _flat(result.output)
+
+    def test_login_json_carries_override_warning(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-db")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["database"] == "sg-fin"
+        assert "HYDRADB_DATABASE=sg-db" in data["database_warning"]
+        assert "warning" not in data  # the validation warning slot stays separate
+
+    def test_login_no_warning_when_env_matches(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "sg-fin")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_no_warning_when_env_is_empty(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_DATABASE", "")
+        result = self._login("--output", "json")
+        assert result.exit_code == 0
+        assert "database_warning" not in json.loads(result.stdout)
+
+    def test_login_no_warning_without_env(self):
+        result = self._login()
+        assert result.exit_code == 0
+        assert "overrides" not in _flat(result.output)
+
     def test_logout(self):
         _auth()
         result = runner.invoke(app, ["logout"])
@@ -1749,7 +2086,7 @@ class TestScopeFlags:
         (["ingest", "--text", "t"], {"context.ingest": {"success_count": 1}}, "context", "ingest"),
         (["list"], {"context.list": {"sources": []}}, "context", "list"),
         (["inspect", "s1"], {"context.inspect": {"content": {}}}, "context", "inspect"),
-        (["delete", "s1", "--yes"], {"context.delete": {"success": True}}, "context", "delete"),
+        (["delete", "s1", "--kind", "knowledge", "--yes"], {"context.delete": {"success": True}}, "context", "delete"),
         (["relations", "s1"], {"context.relations": {"relations": []}}, "context", "relations"),
         (["verify", "s1"], {"context.ingestion_status": {"statuses": []}}, "context", "ingestion_status"),
     ]
@@ -2029,3 +2366,398 @@ class TestFeedbackCommand:
         assert "feedback needs something to record" in result.output
         assert "Connection error" not in result.output
         w.feedback.submit.assert_not_called()
+
+
+# ── OSS-152: `--text -` reads stdin to EOF ───────────────────────────────────
+
+
+class _SlowPipe:
+    """A real OS pipe whose writer sends ``text`` only after ``delay`` seconds, then closes."""
+
+    def __init__(self, text: str, delay: float):
+        import os
+        import threading
+
+        read_fd, write_fd = os.pipe()
+        self.reader = os.fdopen(read_fd, "r")
+
+        def write() -> None:
+            import time
+
+            time.sleep(delay)
+            with os.fdopen(write_fd, "w") as w:
+                w.write(text)
+
+        self.thread = threading.Thread(target=write, daemon=True)
+        self.thread.start()
+
+
+class TestStdinDashReadsToEof:
+    def test_a_slow_pipe_is_read_in_full(self, monkeypatch):
+        from hydradb_cli.commands import canonical
+
+        pipe = _SlowPipe("slow pipe note\n", delay=0.5)
+        monkeypatch.setattr("sys.stdin", pipe.reader)
+        assert canonical._resolve_text_input("-") == "slow pipe note"
+
+    def test_ingest_with_a_slow_pipe_sends_the_text(self, monkeypatch):
+        from hydradb_cli.commands import canonical
+
+        _auth()
+        pipe = _SlowPipe("piped memory", delay=0.5)
+        w = _wrapper(**{"context.ingest": {"success": True, "results": [{"source_id": "s1", "status": "queued"}]}})
+        with _patch_wrapper(w):
+            # CliRunner replaces sys.stdin; call the command function so the real pipe is read.
+            monkeypatch.setattr("sys.stdin", pipe.reader)
+            canonical.ingest(
+                files=None, kind=None, text="-", title=None, source_id="s1", user_name=None, infer=False,
+                markdown=False, upsert=True, root=None, acl=None, database=None, collection=None,
+                tenant_id=None, sub_tenant_id=None,
+            )  # fmt: skip
+        assert w.context.ingest.call_args.kwargs["text"] == "piped memory"
+
+    def test_a_terminal_is_an_error_without_waiting(self, monkeypatch, capsys):
+        import typer
+
+        from hydradb_cli.commands import canonical
+
+        stdin = MagicMock()
+        stdin.isatty.return_value = True
+        monkeypatch.setattr("sys.stdin", stdin)
+        with pytest.raises(typer.Exit) as exc:
+            canonical._resolve_text_input("-")
+        assert exc.value.exit_code == 1
+        stdin.read.assert_not_called()
+        assert "stdin is a terminal" in " ".join(capsys.readouterr().err.split())
+
+    def test_an_empty_pipe_is_an_error(self):
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "-t", "-"], input="")
+        assert result.exit_code == 1
+        assert "No input received from stdin" in result.output
+        w.context.ingest.assert_not_called()
+
+    def test_a_fast_pipe_still_works(self):
+        _auth()
+        w = _wrapper(**{"context.ingest": {"success": True}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "-t", "-", "--source-id", "s1"], input="fast note\n")
+        assert result.exit_code == 0, result.output
+        assert w.context.ingest.call_args.kwargs["text"] == "fast note"
+
+
+# ── OSS-168: reads cover both kinds when --kind is omitted ───────────────────
+
+
+class TestReadsDefaultToBothKinds:
+    @pytest.mark.parametrize(
+        ("argv", "method", "returns"),
+        [
+            (["list"], "list", {"sources": []}),
+            (["query", "lunch"], "query", {"chunks": []}),
+        ],
+    )
+    def test_no_kind_sends_all(self, argv, method, returns):
+        _auth()
+        w = _wrapper(**{f"context.{method}": returns})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, argv)
+        assert result.exit_code == 0, result.output
+        assert getattr(w.context, method).call_args.kwargs["kind"] == "all"
+
+    @pytest.mark.parametrize("kind", ["all", "memory", "knowledge"])
+    @pytest.mark.parametrize(
+        ("argv", "method", "returns"),
+        [
+            (["list"], "list", {"sources": []}),
+            (["query", "lunch"], "query", {"chunks": []}),
+        ],
+    )
+    def test_explicit_kind_is_sent_as_given(self, argv, method, returns, kind):
+        _auth()
+        w = _wrapper(**{f"context.{method}": returns})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, [*argv, "--kind", kind])
+        assert result.exit_code == 0, result.output
+        assert getattr(w.context, method).call_args.kwargs["kind"] == kind
+
+    @pytest.mark.parametrize("argv", [["list"], ["query", "lunch"], ["relations", "s1"]])
+    def test_unknown_kind_names_all_three(self, argv):
+        _auth()
+        w = _wrapper()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, [*argv, "--kind", "both"])
+        assert result.exit_code == 1
+        assert "all, knowledge, memory" in result.output
+
+    def test_list_shows_knowledge_and_memories_together(self):
+        _auth()
+        answer = {
+            "sources": [
+                {"id": "kn-zephyr", "title": "kn-zephyr.json", "type": "knowledge_base"},
+                {"id": "mem-lunch", "title": "mem-lunch", "type": "memory"},
+            ],
+            "total": 2,
+        }
+        with _patch_wrapper(_wrapper(**{"context.list": answer})):
+            result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "kn-zephyr" in result.stdout and "mem-lunch" in result.stdout
+
+    @pytest.mark.parametrize("argv", [[], ["--kind", "all"]])
+    def test_relations_fall_back_to_memory_when_knowledge_has_none(self, argv):
+        _auth()
+        w = _wrapper()
+        mem_rel = {"source": {"name": "Priya"}, "target": {"name": "lunch"}, "relations": []}
+        w.context.relations.side_effect = lambda **kw: (
+            {"relations": [mem_rel]} if kw["kind"] == "memory" else {"relations": []}
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "mem-lunch", *argv], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge", "memory"]
+        assert "Priya" in result.stdout
+
+    def test_relations_keep_knowledge_structural_links(self):
+        # A source with only `auxiliary_relations` (source -> comment links) has relations.
+        _auth()
+        answer = {"relations": [], "auxiliary_relations": [{"source": {"name": "doc"}, "target": {"name": "c1"}}]}
+        w = _wrapper(**{"context.relations": answer})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "relations", "kn-doc"])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == answer
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge"]
+
+    def test_relations_stop_at_knowledge_when_it_has_relations(self):
+        _auth()
+        rel = {"source": {"name": "Zephyr"}, "target": {"name": "billing"}, "relations": []}
+        w = _wrapper(**{"context.relations": {"relations": [rel]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "kn-zephyr"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["knowledge"]
+
+    def test_relations_with_one_kind_makes_one_call(self):
+        _auth()
+        w = _wrapper(**{"context.relations": {"relations": []}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", "m1", "--kind", "memory"])
+        assert result.exit_code == 0, result.output
+        assert [c.kwargs["kind"] for c in w.context.relations.call_args_list] == ["memory"]
+
+
+# ── OSS-155: delete finds the kind; errors carry the request id ──────────────
+
+
+def _listing(knowledge=(), memory=()):
+    """A wrapper whose ``context.list`` answers per kind, the way the API does."""
+
+    def answer(**kw):
+        if kw["kind"] == "knowledge":
+            return {"sources": [{"id": i} for i in knowledge if i in kw["ids"]]}
+        return {"user_memories": [{"memory_id": i} for i in memory if i in kw["ids"]]}
+
+    w = _wrapper(**{"context.delete": {"success": True, "deleted_count": 1}})
+    w.context.list.side_effect = answer
+    return w
+
+
+class TestDeleteFindsTheKind:
+    @pytest.mark.parametrize(("knowledge", "memory", "kind"), [((), ("m1",), "memory"), (("m1",), (), "knowledge")])
+    def test_one_kind_holds_the_id(self, knowledge, memory, kind):
+        _auth()
+        w = _listing(knowledge, memory)
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "m1", "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert w.context.delete.call_args.kwargs["kind"] == kind
+
+    def test_ingest_then_delete_pair_works(self):
+        # The pair from the ticket: `ingest -t` stores a memory, `delete` must find it.
+        _auth()
+        w = _listing(memory=("kindtest1",))
+        w.context.ingest.return_value = {"success": True}
+        with _patch_wrapper(w):
+            assert runner.invoke(app, ["ingest", "-t", "kind test", "--source-id", "kindtest1"]).exit_code == 0
+            result = runner.invoke(app, ["delete", "kindtest1", "-y"], env=_WIDE)
+        assert w.context.ingest.call_args.kwargs["kind"] == "memory"
+        assert result.exit_code == 0, result.output
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_an_id_stored_as_both_kinds_deletes_nothing(self):
+        _auth()
+        w = _listing(knowledge=("dup1",), memory=("dup1",))
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "dup1", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "stored both as a knowledge source and as a memory" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_ids_split_across_kinds_delete_nothing(self):
+        _auth()
+        w = _listing(knowledge=("k1",), memory=("m1",))
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "k1", "m1", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Delete each kind with its own --kind" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_an_unknown_id_deletes_nothing(self):
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "ghost", "-y"])
+        assert result.exit_code == 1
+        error = json.loads(result.stderr)["error"]
+        assert "no knowledge source or memory has the id ghost" in error and "pass --kind" in error
+        w.context.delete.assert_not_called()
+
+    def test_unlisted_ids_send_no_delete(self):
+        # Ids not listed yet (not indexed) may be one kind, both kinds, or split
+        # across kinds. Nothing can tell which, so no DELETE is sent for them.
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "k-new", "m-new", "-y"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "pass --kind" in result.output
+        w.context.delete.assert_not_called()
+
+    def test_more_than_100_ids_are_looked_up_in_pages(self):
+        _auth()
+        ids = [f"m{i}" for i in range(150)]
+        w = _listing(memory=ids)
+        w.context.delete.return_value = {"success": True, "deleted_count": 150}
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", *ids, "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert [len(c.kwargs["ids"]) for c in w.context.list.call_args_list] == [100, 50, 100, 50]
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_explicit_kind_skips_the_lookup(self):
+        _auth()
+        w = _listing()
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["delete", "m1", "--kind", "memory", "-y"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        w.context.list.assert_not_called()
+        assert w.context.delete.call_args.kwargs["kind"] == "memory"
+
+    def test_explicit_kind_miss_names_the_other_kind(self):
+        _auth()
+        w = _wrapper(**{"context.delete": {"success": False, "deleted_count": 0}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "k", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert "pass --kind memory" in json.loads(result.stderr)["error"]
+
+
+class TestErrorsCarryTheRequestId:
+    def test_noop_delete_prints_the_request_id(self):
+        # The API answers a delete that removed nothing with HTTP 200, so the id
+        # comes from the envelope the wrapper kept, not from an error.
+        _auth()
+        w = _wrapper(**{"context.delete": {"success": False, "deleted_count": 0}})
+        w.last_request_id = "rid-del"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "k", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stderr)["request_id"] == "rid-del"
+
+    def test_partial_delete_json_error_has_the_request_id(self):
+        _auth()
+        answer = {"success": True, "deleted_count": 1, "results": [{"id": "a", "deleted": True}, {"id": "b"}]}
+        w = _wrapper(**{"context.delete": answer})
+        w.last_request_id = "rid-part"
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "delete", "a", "b", "--kind", "knowledge", "-y"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == answer
+        assert json.loads(result.stderr) == {
+            "success": False,
+            "error": "Not found or not deleted: b",
+            "request_id": "rid-part",
+        }
+
+    @pytest.mark.parametrize("mode", ["json", "human"])
+    def test_ids_with_brackets_reach_the_error_unchanged(self, mode):
+        _auth()
+        answer = {
+            "success": True,
+            "deleted_count": 1,
+            "results": [{"id": "a", "deleted": True}, {"id": "notes[draft]"}],
+        }
+        w = _wrapper(**{"context.delete": answer})
+        argv = ["delete", "a", "notes[draft]", "--kind", "knowledge", "-y"]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", *argv] if mode == "json" else argv, env=_WIDE)
+        assert result.exit_code == 1
+        err = json.loads(result.stderr)["error"] if mode == "json" else result.stderr
+        assert "notes[draft]" in err and "notes\\[draft]" not in err
+
+    def test_failed_file_row_keeps_the_request_id(self, tmp_path, monkeypatch):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "blob").write_text("x")
+        w = _file_wrapper(side_effect={"blob": HydraDBClientError(413, "file too large", request_id="rid-up")})
+        with _patch_wrapper(w):
+            js = runner.invoke(app, ["-o", "json", "ingest", "blob"])
+            human = runner.invoke(app, ["ingest", "blob"], env=_WIDE)
+        assert json.loads(js.stdout)["results"][0]["request_id"] == "rid-up"
+        assert "request id: rid-up" in human.stdout
+
+    def _failing(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        w = _wrapper()
+        w.context.list.side_effect = HydraDBClientError(401, "malformed API key", request_id="rid-1234")
+        return w
+
+    def test_json_error_has_a_request_id_key(self):
+        _auth()
+        with _patch_wrapper(self._failing()):
+            result = runner.invoke(app, ["-o", "json", "list"])
+        assert result.exit_code == 1
+        assert json.loads(result.stderr) == {
+            "success": False,
+            "error": "Authentication failed (HTTP 401): malformed API key Check your API key or run 'hydradb login'.",
+            "request_id": "rid-1234",
+        }
+
+    def test_human_error_prints_the_request_id(self):
+        _auth()
+        with _patch_wrapper(self._failing()):
+            result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "request id: rid-1234" in result.stderr
+
+    def test_an_error_without_an_id_adds_no_key(self):
+        from hydradb_cli.hydra import HydraDBClientError
+
+        _auth()
+        w = _wrapper()
+        w.context.list.side_effect = HydraDBClientError(0, "Could not connect")
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "list"])
+        assert "request_id" not in json.loads(result.stderr)
+
+    @pytest.mark.parametrize(
+        ("headers", "body", "expected"),
+        [
+            ({"X-Request-Id": "from-header"}, {"meta": {"request_id": "from-body"}}, "from-header"),
+            ({}, {"meta": {"request_id": "from-body"}}, "from-body"),
+            (None, {"error": {"message": "x"}}, None),
+        ],
+    )
+    def test_sdk_errors_keep_the_request_id(self, headers, body, expected):
+        from hydra_db.core.api_error import ApiError
+
+        from hydradb_cli.hydra.errors import translate_sdk_error
+
+        err = translate_sdk_error(ApiError(headers=headers, status_code=401, body=body))
+        assert err.request_id == expected

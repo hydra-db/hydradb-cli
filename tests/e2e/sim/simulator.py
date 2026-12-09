@@ -56,6 +56,11 @@ ROUTES: list[tuple[str, re.Pattern[str], str, str | None]] = [
 ]
 
 
+def route_for(method: str, path: str) -> tuple[str, re.Pattern[str], str, str | None] | None:
+    """The route that serves ``method path`` (path without the run prefix), or None."""
+    return next((r for r in ROUTES if r[0] == method and r[1].fullmatch(path)), None)
+
+
 def _derived_error(status: int, code: str, message: str) -> dict[str, Any]:
     """A status the API cannot be made to return on demand, in the API's own recorded envelope."""
     fixture = copy.deepcopy(FIXTURES["error.400"])
@@ -157,6 +162,25 @@ class Simulator:
             return self._plans.get(run_id, Plan())
 
 
+def _per_file_ingest_answer(fixture: dict[str, Any], document_metadata: str) -> dict[str, Any]:
+    """The recorded ingest answer with one result per uploaded file, as the API gives.
+
+    The recording holds one item. A file upload carries one ``document_metadata``
+    item per file, each with the id the CLI chose, so the answer repeats the
+    recorded result once per file under that id.
+    """
+    try:
+        items = json.loads(document_metadata)
+    except (TypeError, ValueError):
+        return fixture
+    body = json.loads(json.dumps(fixture["body"]))
+    data = body.get("data") or {}
+    template = (data.get("results") or [{}])[0]
+    data["results"] = [{**template, "id": item.get("id")} for item in items if isinstance(item, dict)]
+    data["success_count"] = len(data["results"])
+    return {**fixture, "body": body}
+
+
 class _Handler(BaseHTTPRequestHandler):
     sim: Simulator
 
@@ -198,7 +222,7 @@ class _Handler(BaseHTTPRequestHandler):
             body=_parse_body(self.headers.get("Content-Type", ""), raw),
         )
         plan = self.sim._record(run_id, rec)
-        route = next((r for r in ROUTES if r[0] == self.command and r[1].fullmatch(path)), None)
+        route = route_for(self.command, path)
         result = plan.result
 
         if result == "reset":
@@ -225,6 +249,8 @@ class _Handler(BaseHTTPRequestHandler):
         if name == "list.ok" and isinstance(rec.body, dict) and rec.body.get("type") == "memory":
             name = "list.memory"
         fixture = FIXTURES[name]
+        if name == "ingest.ok" and isinstance(rec.body, dict) and "document_metadata" in rec.body:
+            fixture = _per_file_ingest_answer(fixture, rec.body["document_metadata"])
         try:
             self._send(fixture["status"], fixture["headers"], fixture["kind"], fixture["body"])
         except (BrokenPipeError, ConnectionResetError):

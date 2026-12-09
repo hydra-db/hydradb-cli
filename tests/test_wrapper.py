@@ -338,7 +338,10 @@ class TestConnectors:
 
     def test_delete_resource_passes_both_path_params(self):
         captured = {}
-        w = _wrapper_with_response({}, captured=captured)
+        # The API's answer is a bare object, not an envelope (resourceDeleteResponse
+        # in the API handler). connector_id and resource_id are required in the
+        # SDK model from 2.1.8, so a bare ``{}`` fails to parse there (OSS-186).
+        w = _wrapper_with_response({"connector_id": "c1", "resource_id": "r1", "deleted": True}, captured=captured)
         w.connectors.remove_resource("c1", "r1")
         assert captured["request"].url.path.endswith("/connectors/c1/resources/r1")
 
@@ -350,7 +353,7 @@ class TestConnectors:
         the wrapper.
         """
         captured = {}
-        w = _wrapper_with_response({}, captured=captured)
+        w = _wrapper_with_response({"connector_id": "c1", "updated": True}, captured=captured)
         w.connectors.rotate_credentials("c1", credentials={"access_token": "x"})
         assert captured["request"].url.path.endswith("/connectors/c1/credentials")
 

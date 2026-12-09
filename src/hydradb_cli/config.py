@@ -14,6 +14,9 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import NoReturn
+
+from hydradb_cli.output import print_error
 
 # Canonical environment variable names (CONTRACT §1).
 ENV_API_KEY = "HYDRADB_API_KEY"
@@ -83,12 +86,35 @@ def _ensure_config_dir() -> None:
 
 
 def _read_config_file() -> dict:
-    if CONFIG_FILE.exists():
-        try:
-            return json.loads(CONFIG_FILE.read_text())
-        except (json.JSONDecodeError, OSError):
-            return {}
-    return {}
+    """The config file as a dict, ``{}`` when there is no file.
+
+    A file that exists but cannot be read, is not valid JSON, or is not a JSON
+    object stops the command with an error that names the file. Treating it
+    as empty would hide the user's saved key and database behind a confusing
+    "No database specified", and the next ``config set`` would overwrite the
+    file and lose the saved API key.
+    """
+    if not CONFIG_FILE.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_FILE.read_text())
+    except json.JSONDecodeError as e:
+        _config_file_error(f"is not valid JSON ({e})")
+    except UnicodeError as e:
+        _config_file_error(f"is not UTF-8 text ({e.reason})")
+    except OSError as e:
+        _config_file_error(f"cannot be read ({e.strerror or e})")
+    if not isinstance(data, dict):
+        _config_file_error(f"must hold a JSON object, not {type(data).__name__}")
+    return data
+
+
+def _config_file_error(problem: str) -> NoReturn:
+    print_error(
+        f"Config file {CONFIG_FILE} {problem}. Fix the file, or remove it with 'hydradb logout' "
+        "and run 'hydradb login' again. Nothing was changed."
+    )
+    raise AssertionError("print_error exits")  # pragma: no cover - print_error always raises
 
 
 def _write_config_file(data: dict) -> None:
@@ -109,14 +135,21 @@ def get_database() -> str | None:
     Reads the canonical config-file key ``database`` first, then the deprecated
     ``tenant_id`` key for back-compat with existing config files.
     """
+    # Environment first: a set variable must not need a readable config file.
+    env = _env(ENV_DATABASE)
+    if env:
+        return env
     file_cfg = _read_config_file()
-    return _env(ENV_DATABASE) or file_cfg.get("database") or file_cfg.get("tenant_id")
+    return file_cfg.get("database") or file_cfg.get("tenant_id")
 
 
 def get_collection() -> str | None:
     """Get default collection (canonical name for the sub-tenant scope)."""
+    env = _env(ENV_COLLECTION)
+    if env:
+        return env
     file_cfg = _read_config_file()
-    return _env(ENV_COLLECTION) or file_cfg.get("collection") or file_cfg.get("sub_tenant_id")
+    return file_cfg.get("collection") or file_cfg.get("sub_tenant_id")
 
 
 def get_graph_collection() -> str:
@@ -127,8 +160,10 @@ def get_graph_collection() -> str:
     nothing to a graph, so inheriting it would silently point Cypher at a
     collection the user never chose.
     """
-    file_cfg = _read_config_file()
-    return _env(ENV_GRAPH_COLLECTION) or file_cfg.get("graph_collection") or DEFAULT_GRAPH_COLLECTION
+    env = _env(ENV_GRAPH_COLLECTION)
+    if env:
+        return env
+    return _read_config_file().get("graph_collection") or DEFAULT_GRAPH_COLLECTION
 
 
 # Historical names kept as thin aliases so existing call sites keep working.
@@ -205,8 +240,9 @@ def database_env_vars() -> list[str]:
 def database_env_var() -> str | None:
     """Name of the environment variable that sets the database, or ``None``.
 
-    ``get_full_config`` reports it in ``database_source``, so the user can see
-    which variable overrides the database saved in the config file.
+    ``doctor`` and ``login`` use it to tell the user which variable overrides
+    the database saved in the config file, and ``get_full_config`` reports it
+    in ``database_source``.
     """
     names = database_env_vars()
     return names[0] if names else None
