@@ -9,6 +9,7 @@
 ### Fixed
 
 - **File ingest sends several files in one request (OSS-162).** `hydradb ingest <files>` sent one request per file and waited for each, so 30 small files took about 16 s. It now sends up to 20 files and 10 MiB in one request; a larger file goes alone. Each file still gets its own row, id and result. When the API refuses a whole request with a 4xx, nothing was stored, so the CLI sends each file of that request again on its own to find the one it refused. After a 5xx, the outcome is unknown, so the files of that request are reported as failed and are not sent again. 401, 403, 429 and network errors still stop the command.
+- **`whoami` and `config show` name the variable that sets the database (OSS-199).** They printed only `(env)`, so with both `HYDRADB_DATABASE` and its old name `HYDRA_DB_TENANT_ID` set, you could not tell which one was in use or which one to unset. They now print `new-db (env: HYDRADB_DATABASE)`, `old-db (env: HYDRA_DB_TENANT_ID)` or `my-db (file)`. The `-o json` output of `whoami`, `config show` and `doctor` has a new `database_source` key with the same value, or `none`. `tenant_id_source` keeps its old values.
 
 ## 0.2.3 - 2026-11-28
 

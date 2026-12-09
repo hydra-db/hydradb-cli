@@ -192,9 +192,31 @@ def clear_config() -> None:
         CONFIG_FILE.unlink()
 
 
+def database_env_vars() -> list[str]:
+    """Names of the environment variables that set a database, in precedence order.
+
+    Follows the same order as :func:`get_database`: the canonical name first,
+    then its deprecated aliases. An empty value does not count. The first name
+    is the one that wins; the others take over if it is unset.
+    """
+    return [name for name in (ENV_DATABASE, *_DEPRECATED_ENV_ALIASES.get(ENV_DATABASE, [])) if os.environ.get(name)]
+
+
+def database_env_var() -> str | None:
+    """Name of the environment variable that sets the database, or ``None``.
+
+    ``get_full_config`` reports it in ``database_source``, so the user can see
+    which variable overrides the database saved in the config file.
+    """
+    names = database_env_vars()
+    return names[0] if names else None
+
+
 def get_full_config() -> dict:
     """Return the resolved config (env vars override file values)."""
     file_cfg = _read_config_file()
+    db_env_var = database_env_var()
+    db_in_file = bool(file_cfg.get("database") or file_cfg.get("tenant_id"))
     return {
         "api_key": get_api_key(),
         "tenant_id": get_database(),
@@ -202,7 +224,7 @@ def get_full_config() -> dict:
         "base_url": get_base_url(),
         "config_file": str(CONFIG_FILE),
         "api_key_source": "env" if _env(ENV_API_KEY) else ("file" if file_cfg.get("api_key") else "none"),
-        "tenant_id_source": "env"
-        if _env(ENV_DATABASE)
-        else ("file" if (file_cfg.get("database") or file_cfg.get("tenant_id")) else "none"),
+        "tenant_id_source": "env" if db_env_var else ("file" if db_in_file else "none"),
+        # Like `tenant_id_source`, but names the variable, e.g. "env: HYDRADB_DATABASE".
+        "database_source": f"env: {db_env_var}" if db_env_var else ("file" if db_in_file else "none"),
     }
