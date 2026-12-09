@@ -123,7 +123,8 @@ class TestFirstRun:
         assert result.exit_code == 0
         assert telemetry.NOTICE not in result.stderr
         assert posts() == []
-        assert _state() == {"enabled": False}
+        assert (hydradb_cli.config.CONFIG_DIR / "telemetry-disabled").exists()
+        assert not (hydradb_cli.config.CONFIG_DIR / "telemetry.json").exists()
 
     def test_unwritable_state_sends_nothing_rather_than_an_install_every_run(self, posts):
         hydradb_cli.config.CONFIG_DIR.parent.mkdir(parents=True, exist_ok=True)
@@ -217,7 +218,8 @@ class TestEvents:
             "distinct_id": _state()["install_id"],
             "properties": _properties(validation="valid"),
         }
-        assert API_KEY not in json.dumps(calls) and "db1" not in json.dumps(calls)
+        # The database name as a whole JSON value: random UUIDs in the payload can contain "db1".
+        assert API_KEY not in json.dumps(calls) and json.dumps("db1") not in json.dumps(calls)
 
     def test_login_without_a_database_is_not_validated(self, posts):
         runner.invoke(app, ["--version"])
@@ -287,7 +289,6 @@ class TestEvents:
         [
             ("http://localhost:8080", "development"),
             ("https://api.staging.hydradb.com", "staging"),
-            ("https://hydra.customer.example", "customer_hosted"),
         ],
     )
     def test_app_env_follows_the_api_the_cli_talks_to(self, posts, monkeypatch, base_url, app_env):
@@ -295,6 +296,31 @@ class TestEvents:
         runner.invoke(app, ["--version"])
 
         assert _events(posts())[0]["properties"]["app_env"] == app_env
+
+    def test_a_customer_hosted_api_sends_nothing(self, posts, monkeypatch):
+        monkeypatch.setenv("HYDRADB_BASE_URL", "https://hydra.customer.example")
+
+        result = runner.invoke(app, ["--version"])
+        runner.invoke(app, ["list", "--bogus"])
+
+        assert telemetry.NOTICE not in result.stderr
+        assert posts() == []
+        status = json.loads(runner.invoke(app, ["-o", "json", "telemetry", "status"]).stdout)
+        assert status["enabled"] is False and "customer-hosted" in status["reason"]
+
+    def test_two_first_runs_at_once_count_one_install(self, posts, monkeypatch):
+        real_create = telemetry._create_install_id
+
+        def other_run_wins():
+            # Another first run creates the install id after this one saw none.
+            real_create()
+            return real_create()
+
+        monkeypatch.setattr(telemetry, "_create_install_id", other_run_wins)
+        result = runner.invoke(app, ["--version"])
+
+        assert telemetry.NOTICE not in result.stderr
+        assert posts() == []
 
 
 class TestNeverBlocks:
@@ -376,6 +402,52 @@ class TestApiRequests:
         assert failures[0]["workspace_id"] == "ws_abc123"
         assert failures[0]["$groups"] == {"workspace": "ws_abc123"}
         assert "workspace_id" not in failures[1] and "$groups" not in failures[1]
+
+    @pytest.mark.parametrize(
+        "switch",
+        [
+            pytest.param(["config", "set", "api_key", "sk-live-another-key-9876543210"], id="config-set-api-key"),
+            pytest.param("env-api-key", id="env-api-key"),
+            pytest.param("env-base-url", id="env-base-url"),
+        ],
+    )
+    def test_a_new_key_or_api_drops_the_workspace_until_the_api_names_one(self, api, posts, monkeypatch, switch):
+        runner.invoke(app, ["--version"])
+        get_wrapper().databases.list()
+        if switch == "env-api-key":
+            monkeypatch.setenv("HYDRADB_API_KEY", "sk-live-another-key-9876543210")
+        elif switch == "env-base-url":
+            monkeypatch.setenv("HYDRADB_BASE_URL", "https://api.staging.hydradb.com")
+        else:
+            assert runner.invoke(app, switch).exit_code == 0
+        runner.invoke(app, ["list", "--bogus"])
+        get_wrapper().databases.list()
+        runner.invoke(app, ["list", "--bogus"])
+
+        failures = [e["properties"] for e in _events(posts()) if e["event"] == "cli_command_failed"]
+        assert "workspace_id" not in failures[0] and "$groups" not in failures[0]
+        assert failures[1]["workspace_id"] == "ws_abc123"
+        account = (hydradb_cli.config.CONFIG_DIR / "telemetry-account.json").read_text()
+        assert "sk-live" not in account
+
+    def test_a_response_during_telemetry_disable_cannot_turn_it_back_on(self, api, posts, monkeypatch):
+        runner.invoke(app, ["--version"])
+        real_binding = telemetry._binding
+
+        def disable_meanwhile(api_key, origin):
+            # `hydradb telemetry disable` runs after the hook checked that telemetry was on.
+            assert runner.invoke(app, ["telemetry", "disable"]).exit_code == 0
+            return real_binding(api_key, origin)
+
+        monkeypatch.setattr(telemetry, "_binding", disable_meanwhile)
+        get_wrapper().databases.list()
+        monkeypatch.setattr(telemetry, "_binding", real_binding)
+        posts().clear()
+        runner.invoke(app, ["list", "--bogus"])
+
+        assert posts() == []
+        status = json.loads(runner.invoke(app, ["-o", "json", "telemetry", "status"]).stdout)
+        assert status["enabled"] is False
 
 
 class TestSanitizer:

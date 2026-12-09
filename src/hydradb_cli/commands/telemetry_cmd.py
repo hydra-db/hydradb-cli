@@ -41,7 +41,7 @@ def status() -> None:
 
 @app.command()
 def disable() -> None:
-    """Stop sending usage events from this machine. Saved in ~/.hydradb/telemetry.json."""
+    """Stop sending usage events from this machine. Saved as ~/.hydradb/telemetry-disabled."""
     _save(False)
 
 

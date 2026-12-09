@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import hashlib
+import hmac
 import json
 import os
 import platform
 import re
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -125,61 +128,131 @@ def sanitize(properties: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-# ── State: ~/.hydradb/telemetry.json ─────────────────────────────────────────
+# ── State in ~/.hydradb ──────────────────────────────────────────────────────
 # Kept apart from config.json, which `logout` deletes: the install id and the
-# user's choice outlive a logout.
+# user's choice outlive a logout. Each fact has its own file and one writer, so
+# no command ever reads, edits and rewrites another command's state. A command
+# that runs during `telemetry disable` cannot write the old choice back.
+#
+#   telemetry.json          {"install_id": ...}, created once, never rewritten
+#   telemetry-disabled      present after `hydradb telemetry disable`
+#   telemetry-account.json  {"workspace_id": ..., "binding": ...}, the API's
+#                           answer for one key at one API origin
 
 
-def _state_file():
+def _install_file():
     return config.CONFIG_DIR / "telemetry.json"
 
 
-def _read_state() -> dict[str, Any]:
+def _disabled_file():
+    return config.CONFIG_DIR / "telemetry-disabled"
+
+
+def _account_file():
+    return config.CONFIG_DIR / "telemetry-account.json"
+
+
+def _read_json(path) -> dict[str, Any]:
     try:
-        state = json.loads(_state_file().read_text())
+        data = json.loads(path.read_text())
     except (OSError, ValueError):
         return {}
-    return state if isinstance(state, dict) else {}
+    return data if isinstance(data, dict) else {}
 
 
-def _write_state(state: dict[str, Any]) -> None:
+def _replace_json(path, data: dict[str, Any]) -> None:
+    """Write ``data`` to a temporary file, then rename it over ``path``: a reader sees the old or the new file, whole."""
     config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _state_file().write_text(json.dumps(state, indent=2) + "\n")
+    fd, tmp = tempfile.mkstemp(dir=config.CONFIG_DIR, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
-def _install_id(state: dict[str, Any]) -> str | None:
-    value = state.get("install_id")
+def _install_id() -> str | None:
+    value = _read_json(_install_file()).get("install_id")
     try:
         return str(uuid.UUID(value)) if isinstance(value, str) else None
     except ValueError:
         return None
 
 
-def disabled_reason(state: dict[str, Any] | None = None) -> str | None:
+def _create_install_id() -> str | None:
+    """Create the install id, or ``None`` when another run already did (or it cannot be saved).
+
+    The file is created exclusively, so two first runs at once count one install.
+    """
+    install_id = str(uuid.uuid4())
+    config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(_install_file(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return None
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"install_id": install_id}, indent=2) + "\n")
+    return install_id
+
+
+def disabled_reason() -> str | None:
     """Why telemetry is off, or ``None`` when it is on."""
     if os.environ.get("DO_NOT_TRACK", "").strip() == "1":
         return "DO_NOT_TRACK=1 is set"
     if os.environ.get(ENV_TELEMETRY, "").strip().lower() in _OFF:
         return f"{ENV_TELEMETRY}={os.environ[ENV_TELEMETRY].strip()} is set"
-    if (_read_state() if state is None else state).get("enabled") is False:
+    if _disabled_file().exists():
         return "turned off with 'hydradb telemetry disable'"
     if not _posthog_key.POSTHOG_KEY.startswith("phc_"):
         return "this build has no PostHog key (a source or development install)"
+    if _app_env() == "customer_hosted":
+        return "the CLI talks to a customer-hosted HydraDB, which sends no usage data"
     return None
 
 
 def status() -> dict[str, Any]:
     """What ``hydradb telemetry status`` reports."""
-    state = _read_state()
-    reason = disabled_reason(state)
-    return {"enabled": reason is None, "reason": reason, "install_id": _install_id(state)}
+    reason = disabled_reason()
+    return {"enabled": reason is None, "reason": reason, "install_id": _install_id()}
 
 
 def set_enabled(enabled: bool) -> None:
     """Save the user's choice. Raises ``OSError`` when it cannot be saved."""
-    state = _read_state()
-    state["enabled"] = enabled
-    _write_state(state)
+    if enabled:
+        with contextlib.suppress(FileNotFoundError):
+            _disabled_file().unlink()
+        return
+    config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _disabled_file().touch()
+    forget_account()
+
+
+def _binding(api_key: str, origin: str) -> str | None:
+    """A local tag for one key at one API origin. Keyed by the install id; stored on this machine, never sent."""
+    install_id = _install_id()
+    if not install_id or not api_key or not origin:
+        return None
+    return hmac.new(install_id.encode(), f"{origin}\n{api_key}".encode(), hashlib.sha256).hexdigest()
+
+
+def _origin(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+        return f"{parts.scheme.lower()}://{parts.netloc.lower()}" if parts.scheme and parts.netloc else ""
+    except ValueError:
+        return ""
+
+
+def _current_binding() -> str | None:
+    """The binding for the key and API origin the CLI would use now."""
+    names = (config.ENV_API_KEY, *config._DEPRECATED_ENV_ALIASES[config.ENV_API_KEY])
+    api_key = next((os.environ[name] for name in names if os.environ.get(name)), None)
+    if not api_key:
+        api_key = _read_json(config.CONFIG_FILE).get("api_key")
+    return _binding(api_key, _origin(_base_url())) if isinstance(api_key, str) else None
 
 
 # ── Events ───────────────────────────────────────────────────────────────────
@@ -193,11 +266,10 @@ def on_start(command: list[str]) -> None:
     saved, or every run would count as an install.
     """
     with contextlib.suppress(Exception):  # telemetry never affects the command
-        state = _read_state()
-        if command[:1] == ["telemetry"] or disabled_reason(state) or _install_id(state):
+        if command[:1] == ["telemetry"] or disabled_reason() or _install_id():
             return
-        state["install_id"] = str(uuid.uuid4())
-        _write_state(state)
+        if _create_install_id() is None:
+            return
         print(NOTICE, file=sys.stderr)
         capture("cli_installed")
 
@@ -205,11 +277,10 @@ def on_start(command: list[str]) -> None:
 def capture(event: str, properties: dict[str, Any] | None = None) -> None:
     """Send ``event`` in the background, or nothing when telemetry is off."""
     with contextlib.suppress(Exception):  # telemetry never affects the command
-        state = _read_state()
-        install_id = _install_id(state)
-        if disabled_reason(state) or not install_id:
+        install_id = _install_id()
+        if disabled_reason() or not install_id:
             return
-        body = {"api_key": _posthog_key.POSTHOG_KEY, "batch": [_event(event, install_id, state, properties or {})]}
+        body = {"api_key": _posthog_key.POSTHOG_KEY, "batch": [_event(event, install_id, properties or {})]}
         thread = threading.Thread(target=_send, args=(body,), name="hydradb-telemetry", daemon=True)
         thread.start()
         _pending.append(thread)
@@ -224,31 +295,33 @@ def command_failed(command: list[str], error_class: str, **properties: Any) -> N
 
 
 def remember_account(response: httpx.Response) -> None:
-    """Keep the workspace id the API names for the caller's key, for later events.
+    """Keep the workspace id the API names for the key that made this request, for later events.
 
-    An ``httpx`` response hook on every API call. It writes only when the id
-    changes, and never raises: a hook that raised would fail the API call.
+    An ``httpx`` response hook on every API call. The id is bound to that key
+    and API origin, so an event is attributed to it only while the CLI still
+    uses both. It writes only when something changes, and never raises: a hook
+    that raised would fail the API call.
     """
     with contextlib.suppress(Exception):  # telemetry never affects the command
         workspace_id = response.headers.get("X-HydraDB-Workspace-Id", "")
-        if not _WORKSPACE_ID.fullmatch(workspace_id):
+        if not _WORKSPACE_ID.fullmatch(workspace_id) or disabled_reason():
             return
-        state = _read_state()
-        if disabled_reason(state) or state.get("workspace_id") == workspace_id:
+        scheme, _, api_key = response.request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer":
             return
-        state["workspace_id"] = workspace_id
-        _write_state(state)
+        binding = _binding(api_key.strip(), _origin(str(response.request.url)))
+        account = {"workspace_id": workspace_id, "binding": binding}
+        if binding and _read_json(_account_file()) != account:
+            _replace_json(_account_file(), account)
 
 
 def forget_account() -> None:
     """Drop the remembered workspace id: the saved key is changing or gone."""
     with contextlib.suppress(Exception):  # telemetry never affects the command
-        state = _read_state()
-        if state.pop("workspace_id", None) is not None:
-            _write_state(state)
+        _account_file().unlink()
 
 
-def _event(event: str, install_id: str, state: dict[str, Any], properties: dict[str, Any]) -> dict[str, Any]:
+def _event(event: str, install_id: str, properties: dict[str, Any]) -> dict[str, Any]:
     props: dict[str, Any] = {
         "$lib": CLIENT_NAME,
         "$lib_version": __version__,
@@ -267,8 +340,11 @@ def _event(event: str, install_id: str, state: dict[str, Any], properties: dict[
         "is_ci": bool(os.environ.get("CI")),
         **{k: v for k, v in properties.items() if v is not None},
     }
-    workspace_id = state.get("workspace_id")
-    if isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id):
+    account = _read_json(_account_file())
+    workspace_id = account.get("workspace_id")
+    binding = _current_binding()
+    bound = binding is not None and hmac.compare_digest(str(account.get("binding", "")), binding)
+    if bound and isinstance(workspace_id, str) and _WORKSPACE_ID.fullmatch(workspace_id):
         props["workspace_id"] = workspace_id
         props["$groups"] = {"workspace": workspace_id}
     return {
