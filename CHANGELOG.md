@@ -9,6 +9,7 @@
 ### Fixed
 
 - **Installing the CLI no longer downgrades or blocks your `hydradb-sdk` (OSS-169).** The CLI pinned one SDK version exactly (`==2.1.7`; 0.2.0 pinned `==2.1.2`). In an environment that already had a newer SDK, pip replaced it with the old one, and uv refused the install. The CLI now accepts `hydradb-sdk>=2.1.7,<3`. It works on 2.1.8: the wrapper still sends `app_knowledge` (2.1.8 has no keyword for it), sends the same credentials body to `connectors rotate-credentials` (2.1.8 renamed the keyword), and reads a 2xx answer that 2.1.8's stricter response models reject as plain JSON. CI also runs the tests on the floor, 2.1.7.
+- **`whoami` and `config show` name the variable that sets the database (OSS-199).** They printed only `(env)`, so with both `HYDRADB_DATABASE` and its old name `HYDRA_DB_TENANT_ID` set, you could not tell which one was in use or which one to unset. They now print `new-db (env: HYDRADB_DATABASE)`, `old-db (env: HYDRA_DB_TENANT_ID)` or `my-db (file)`. The `-o json` output of `whoami`, `config show` and `doctor` has a new `database_source` key with the same value, or `none`. `tenant_id_source` keeps its old values.
 
 ## 0.2.3 - 2026-11-28
 

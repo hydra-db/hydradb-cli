@@ -143,7 +143,7 @@ def whoami() -> None:
 
     tenant_id = cfg.get("tenant_id")
     if tenant_id:
-        pairs.append(("Database", f"{tenant_id} [dim]({cfg['tenant_id_source']})[/dim]"))
+        pairs.append(("Database", f"{tenant_id} [dim]({cfg['database_source']})[/dim]"))
     else:
         pairs.append(("Database", "[dim]Not configured[/dim]"))
 
