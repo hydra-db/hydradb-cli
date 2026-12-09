@@ -4,13 +4,23 @@
 
 ### Changed
 
+- **`list`, `query` and `relations` without `--kind` now cover knowledge and memories (OSS-168).** The docs said "both", but the CLI sent no `type`, so the API read knowledge only, and a memory saved with the default `ingest` never came back from the default `list` or `query`. They now send `type=all`, and `--kind all` is accepted. `relations` reads knowledge, then memory when knowledge has no relations, because the API's `type=all` on that route reads knowledge only. To keep the old output, pass `--kind knowledge`.
+- **`delete` without `--kind` finds the kind from the ids (OSS-155).** It defaulted to `knowledge`, while `ingest -t` stores a memory, so `ingest -t ... --source-id k` then `delete k` deleted nothing. Now it lists the ids in both kinds and deletes from the one kind that holds them. An id stored as both kinds, or ids split across the kinds, stop with nothing deleted and ask for `--kind`. `--kind knowledge|memory` works as before and skips the lookup.
+- **`ingest -t -` waits for the whole pipe (OSS-152).** It gave up when no byte came in 0.1 s, so `slow-command | hydradb ingest -t -` failed with `No input received from stdin.` It now reads until the writer closes the pipe. With a terminal on stdin, `-t -` is now an error instead of an interactive prompt. Without `-t`, piped text is still read only when it is ready at once.
+- **A config file that is not valid JSON is now an error (OSS-155).** It was read as an empty config, so the user saw `No database specified`, and the next `config set` wrote a new file and lost the saved API key. The error names the file; nothing is overwritten. `hydradb logout` removes the file.
+
+### Fixed
+
+- **API errors now show the request id (OSS-155).** JSON-mode errors carry a `request_id` key, and human-mode errors print a `request id: ...` line, so the user can quote the failed request to support.
+
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
 
 ### Fixed
 
 - `hydradb doctor` exits with code 1 when the reachability check fails, for example a bad API key or a missing database. Before, it printed "Reachable: no" and exited 0, so scripts read a broken setup as healthy (OSS-203).
-- `hydradb relations <id>` without `--kind` also looks in memory when knowledge has no relations for the id. Before, a memory id printed "No graph relations found" unless you added `--kind memory` (OSS-202).
 - The `--infer` / `--no-infer` help on `ingest` and `memories add` no longer says that `--no-infer` skips the knowledge graph. `--no-infer` stores the text verbatim, and the graph is built in both cases (OSS-192).
+- **`doctor` and `login` now show when an environment variable chooses the database (OSS-189).** `HYDRADB_DATABASE`, or its old name `HYDRA_DB_TENANT_ID`, overrides the database in `~/.hydradb/config.json`. `login --database X` printed `Database: X` and `doctor` showed the other database, with no reason. Now `doctor` shows the source of the database, for example `sg-db (env: HYDRADB_DATABASE)` or `sg-financialsdb (file)`, and `-o json doctor` has a `database_source` key. `login --database X` warns when one of these variables is set to a different value, and `-o json login` puts the warning in a `database_warning` key.
+- **File ingest sends several files in one request (OSS-162).** `hydradb ingest <files>` sent one request per file and waited for each, so 30 small files took about 16 s. It now sends up to 20 files and 10 MiB in one request; a larger file goes alone. Each file still gets its own row, id and result. When the API refuses a whole request with a 4xx, nothing was stored, so the CLI sends each file of that request again on its own to find the one it refused. After a 5xx, the outcome is unknown, so the files of that request are reported as failed and are not sent again. 401, 403, 429 and network errors still stop the command.
 - **`whoami` and `config show` name the variable that sets the database (OSS-199).** They printed only `(env)`, so with both `HYDRADB_DATABASE` and its old name `HYDRA_DB_TENANT_ID` set, you could not tell which one was in use or which one to unset. They now print `new-db (env: HYDRADB_DATABASE)`, `old-db (env: HYDRA_DB_TENANT_ID)` or `my-db (file)`. The `-o json` output of `whoami`, `config show` and `doctor` has a new `database_source` key with the same value, or `none`. `tenant_id_source` keeps its old values.
 
 ## 0.2.3 - 2026-11-28

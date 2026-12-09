@@ -13,12 +13,13 @@ import json
 import sys
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
 from hydradb_cli.commands import _impl
 from hydradb_cli.config import get_full_config
 from hydradb_cli.output import console, make_kv_table, print_error, print_json, spinner
-from hydradb_cli.utils.common import mask_api_key, read_stdin_safe, resolve_scope_flags
+from hydradb_cli.utils.common import mask_api_key, read_stdin_safe, read_stdin_to_eof, resolve_scope_flags
 
 database_app = typer.Typer(help="Manage [bold]databases[/bold] (create, delete, list, collections, stats, readiness).")
 
@@ -26,11 +27,14 @@ database_app = typer.Typer(help="Manage [bold]databases[/bold] (create, delete, 
 def _resolve_text_input(text: str | None) -> str:
     """Resolve memory/knowledge text from ``--text``, ``-`` (stdin), or a pipe."""
     if text == "-":
-        if sys.stdin.isatty():
-            typer.echo("Reading from stdin (Ctrl+D to finish)...", err=True)
-            text = sys.stdin.read().strip()
-        else:
-            text = read_stdin_safe()
+        # `-t -` is an explicit request for stdin, so wait for the writer to
+        # finish however slow it is. A terminal has no piped input to wait for.
+        if sys.stdin is None or sys.stdin.isatty():
+            print_error(
+                "--text - reads piped input, but stdin is a terminal. Pipe the text in "
+                "(echo 'note' | hydradb ingest -t -) or pass it with --text 'note'."
+            )
+        text = read_stdin_to_eof()
         if not text:
             print_error("No input received from stdin.")
     if text is None:
@@ -38,9 +42,7 @@ def _resolve_text_input(text: str | None) -> str:
         if stdin_data:
             text = stdin_data
         else:
-            print_error(
-                "No text provided. Use --text 'your text', pipe via stdin, or use --text - for interactive input."
-            )
+            print_error("No text provided. Use --text 'your text', or pipe it in with --text -.")
     if not text or not text.strip():
         print_error("Text cannot be empty or whitespace-only.")
     return text.strip()
@@ -48,7 +50,9 @@ def _resolve_text_input(text: str | None) -> str:
 
 def query(
     query_text: str = typer.Argument(metavar="QUERY", help="Search query."),
-    kind: str | None = typer.Option(None, "--kind", help="Corpus to query: 'memory' or 'knowledge'."),
+    kind: str | None = typer.Option(
+        None, "--kind", help="Corpus to query: 'memory', 'knowledge', or 'all'. Omit to search both ('all')."
+    ),
     operator: str | None = typer.Option(None, "--operator", help="Keyword operator: 'or', 'and', or 'phrase'."),
     max_results: int = typer.Option(10, "--max-results", "-n", help="Maximum number of results (1-50)."),
     mode: str | None = typer.Option(None, "--mode", "-m", help="Retrieval mode: 'fast' or 'thinking'."),
@@ -256,7 +260,9 @@ def update(
 
 
 def list_items(
-    kind: str | None = typer.Option(None, "--kind", help="Filter by kind: 'memory' or 'knowledge'."),
+    kind: str | None = typer.Option(
+        None, "--kind", help="Filter by kind: 'memory', 'knowledge', or 'all'. Omit to list both ('all')."
+    ),
     page: int | None = typer.Option(None, "--page", help="Page number (1-indexed)."),
     page_size: int | None = typer.Option(None, "--page-size", help="Items per page (1-100)."),
     acl: list[str] | None = typer.Option(
@@ -296,7 +302,11 @@ def inspect(
 
 def delete(
     ids: list[str] = typer.Argument(help="One or more IDs to delete."),
-    kind: str = typer.Option("knowledge", "--kind", help="Kind to delete: 'memory' or 'knowledge'."),
+    kind: str | None = typer.Option(
+        None,
+        "--kind",
+        help="Kind to delete: 'memory' or 'knowledge'. Omit to find it from the ids; an id stored as both kinds needs --kind.",
+    ),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -315,7 +325,9 @@ def delete(
 
 def relations(
     source_id: str = typer.Argument(help="Source ID to fetch graph relations for."),
-    kind: str | None = typer.Option(None, "--kind", help="Corpus: 'memory' or 'knowledge'."),
+    kind: str | None = typer.Option(
+        None, "--kind", help="Corpus: 'memory', 'knowledge', or 'all'. Omit to check both ('all')."
+    ),
     limit: int | None = typer.Option(None, "--limit", help="Maximum number of relations to return."),
     acl: list[str] | None = typer.Option(
         None,
@@ -399,7 +411,7 @@ def doctor() -> None:
         safe["reachable"] = reachable
         print_json(safe)
         if reachable is False:
-            print_error(f"API not reachable: {detail}")
+            print_error(f"Health check failed: {detail}")
         return
 
     pairs: list[tuple[str, str]] = []
@@ -409,7 +421,14 @@ def doctor() -> None:
             f"{mask_api_key(api_key)} [dim]({cfg['api_key_source']})[/dim]" if api_key else "[dim]Not configured[/dim]",
         )
     )
-    pairs.append(("Database", cfg.get("tenant_id") or "[dim]Not configured[/dim]"))
+    database = cfg.get("tenant_id")
+    pairs.append(
+        (
+            "Database",
+            # escape(): an env value such as "x[/red]" is text, not Rich markup.
+            f"{escape(database)} [dim]({cfg['database_source']})[/dim]" if database else "[dim]Not configured[/dim]",
+        )
+    )
     if cfg.get("sub_tenant_id"):
         pairs.append(("Collection", cfg["sub_tenant_id"]))
     pairs.append(("Base URL", cfg["base_url"]))
@@ -425,7 +444,7 @@ def doctor() -> None:
     )
     # A failed check must fail the command, so scripts and CI do not read a broken setup as healthy.
     if reachable is False:
-        print_error(f"API not reachable: {detail}")
+        print_error(f"Health check failed: {detail}")
 
 
 # ── database sub-commands ────────────────────────────────────────────────────

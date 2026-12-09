@@ -241,7 +241,7 @@ skill files and persisted to `state.json`; the CLI's `--output json` is a docume
 
 | Canonical | Aliases (warn) |
 |---|---|
-| `hydradb query …` (`--kind memory\|knowledge`, `--operator`) | `recall full`, `recall preferences`, `recall keyword` |
+| `hydradb query …` (`--kind memory\|knowledge\|all`, `--operator`) | `recall full`, `recall preferences`, `recall keyword` |
 | `hydradb database create/delete/list/collections/stats/readiness` | the whole `tenant` group |
 | `hydradb ingest …` | `memories add`, `knowledge upload`, `knowledge upload-text` |
 | `hydradb list …` | `memories list`, `fetch sources` |
