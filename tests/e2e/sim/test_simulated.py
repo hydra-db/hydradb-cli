@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from tests.e2e.harness import Run, run_cli
-from tests.e2e.sim.simulator import FIXTURES, SLOW_SECONDS, Plan, Recorded, Simulator, server_message
+from tests.e2e.sim.simulator import ERRORS, FIXTURES, SLOW_SECONDS, Plan, Recorded, Simulator, server_message
 
 API_KEY = "sk-e2e-sim-0123456789abcdef-SECRET"
 DATABASE = "sim-db"
@@ -40,7 +40,7 @@ FAMILIES: dict[str, Family] = {
     "status": Family(("verify", "sim-k1"), False, False),
     "relations": Family(("relations", "sim-k1"), False, True),
     "subgraph": Family(("subgraph", "sim-k1"), False, True),
-    "delete": Family(("delete", "sim-k1", "-y"), True, False),
+    "delete": Family(("delete", "sim-k1", "--kind", "knowledge", "-y"), True, False),
     "update": Family(
         ("update", "sim-k1", "--acl", "user_email:alice@e2e.hydradb.test", "--collection", "sim-c"), True, False
     ),
@@ -142,6 +142,18 @@ def test_failure_message_carries_status_and_server_message(matrix, family, resul
     error = run.error_json().get("error", "")
     assert result in error, run.describe()
     assert server_message(result).strip() in error, run.describe()
+
+
+@pytest.mark.parametrize(("family", "result", "mode"), _cells("request_id", HTTP_ERRORS))
+def test_api_error_carries_the_request_id(matrix, family, result, mode):
+    # OSS-155: support finds a failed request by the id the API gave it. An
+    # error that drops the id leaves the user nothing to quote.
+    run = matrix[family, result, mode].run
+    request_id = ERRORS[result]["body"]["meta"]["request_id"]
+    if mode == "json":
+        assert run.error_json().get("request_id") == request_id, run.describe()
+    else:
+        assert f"request id: {request_id}" in run.stderr, run.describe()
 
 
 @pytest.mark.parametrize(("family", "result", "mode"), _cells("json_error", FAILURES, ("json",)))
@@ -438,7 +450,12 @@ def test_file_ingest_sends_accepted_keys(ok, tmp_path):
     ("argv", "method", "path", "allowed"),
     [
         # One id: the recorded answer deletes one, and a short count is a partial delete (exit 1).
-        (("delete", "k1", "-y"), "DELETE", "/context", {"database", "collection", "ids", "type"}),
+        (
+            ("delete", "k1", "--kind", "knowledge", "-y"),
+            "DELETE",
+            "/context",
+            {"database", "collection", "ids", "type"},
+        ),
         (
             ("feedback", "rid-1", "-f", "good", "--rating", "positive", "--ground-truth-source-id", "k1"),
             "POST",
@@ -580,3 +597,39 @@ def test_update_json_output_is_the_api_payload(ok):
     run, _ = ok("-o", "json", "update", "rec-k1", "--public", "--collection", "sim-c")
     assert run.code == 0, run.describe()
     assert run.json() == _data("update.ok")
+
+
+def test_ingest_dash_waits_for_a_slow_pipe(sim):
+    # OSS-152: `slow-command | hydradb ingest -t -` gave up after 0.1 s with
+    # "No input received from stdin". The real binary, a real pipe, a writer
+    # that starts after 1 s: the text must reach the API.
+    import os
+    import subprocess
+    import time
+
+    from tests.e2e.harness import hydradb_executable
+
+    run_id = "slow-pipe"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HYDRADB_", "HYDRA_DB_"))}
+    env.update(
+        {
+            "HOME": tempfile.mkdtemp(prefix="hydradb-e2e-sim-pipe-"),
+            "HYDRADB_API_KEY": API_KEY,
+            "HYDRADB_BASE_URL": sim.base_url(run_id, Plan("ok")),
+            "HYDRADB_DATABASE": DATABASE,
+            "NO_COLOR": "1",
+        }
+    )
+    proc = subprocess.Popen(  # noqa: S603 - the argv is the CLI under test
+        [hydradb_executable(), "-o", "json", "ingest", "-t", "-", "--source-id", "pipe1", "--no-infer"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    time.sleep(1.0)
+    stdout, stderr = proc.communicate("slow pipe note\n", timeout=60)
+    assert proc.returncode == 0, stderr
+    sent = [r for r in sim.requests(run_id) if r.path == "/context/ingest"]
+    assert len(sent) == 1 and "slow pipe note" in json.dumps(sent[0].body), (stdout, stderr)
