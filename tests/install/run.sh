@@ -389,7 +389,7 @@ run_scenario() {
   esac
   docker run --rm ${network[@]+"${network[@]}"} \
     -v "${INSTALLER}:/installer:ro" \
-    -e SCENARIO="$name" -e LATEST="$LATEST" -e OLD="$OLD_VERSION" \
+    -e SCENARIO="$name" -e LATEST="$LATEST" -e OLD="$OLD_VERSION" -e DO_NOT_TRACK=1 \
     "hydradb-cli-install-test:${name}" bash -c "$STEPS"
 }
 

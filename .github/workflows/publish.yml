@@ -22,6 +22,32 @@ jobs:
       - name: Install build tools
         run: pip install build twine
 
+      # Telemetry sends only from a build that carries the PostHog project key
+      # (ENG-6009). The key is public (phc_...), so it is the POSTHOG_KEY
+      # repository or organization variable, not a secret. Without it the
+      # release still builds, and it sends nothing.
+      - name: Embed the PostHog key
+        env:
+          POSTHOG_KEY: ${{ vars.POSTHOG_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          key = os.environ.get("POSTHOG_KEY", "").strip()
+          if not re.fullmatch(r"phc_[A-Za-z0-9]+", key):
+              print("::warning::The POSTHOG_KEY variable is unset or not a phc_ project key; this release sends no telemetry.")
+              raise SystemExit(0)
+          path = Path("src/hydradb_cli/_posthog_key.py")
+          source = path.read_text()
+          marker = 'POSTHOG_KEY = ""'
+          if source.count(marker) != 1:
+              raise SystemExit(f"Cannot find {marker} in {path}")
+          path.write_text(source.replace(marker, f"POSTHOG_KEY = {key!r}"))
+          print("Embedded the PostHog project key.")
+          PY
+
       - name: Build package
         run: python -m build
 
@@ -49,6 +75,8 @@ jobs:
       - name: Verify the installed CLI reports the tag version
         env:
           TAG: ${{ github.event.release.tag_name }}
+          # This run is a check, not an install: it must not count as one.
+          DO_NOT_TRACK: "1"
         run: |
           expected="${TAG#v}"
           python -m venv /tmp/verify

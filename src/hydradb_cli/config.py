@@ -112,7 +112,8 @@ def _read_config_file() -> dict:
 def _config_file_error(problem: str) -> NoReturn:
     print_error(
         f"Config file {CONFIG_FILE} {problem}. Fix the file, or remove it with 'hydradb logout' "
-        "and run 'hydradb login' again. Nothing was changed."
+        "and run 'hydradb login' again. Nothing was changed.",
+        error_class="config_invalid",
     )
     raise AssertionError("print_error exits")  # pragma: no cover - print_error always raises
 

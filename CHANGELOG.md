@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Opt-out usage telemetry for actions the API never sees (ENG-6009).** Release builds send `cli_installed` on the first run, `cli_logged_in` after `login`, and `cli_command_failed` with the command name and an error class, never the message. Events carry a random install id, the CLI and Python versions, the OS and, when the API names it, the workspace id; never arguments, content, API keys or emails. The first run prints a notice to stderr. Turn it off with `hydradb telemetry disable`, `HYDRADB_TELEMETRY=0` or `DO_NOT_TRACK=1`. Source installs send nothing.
+- **Every API request sends `X-HydraDB-Client: hydradb-cli/<version>` (ENG-6009),** so the API can count requests by client. The SDK's own headers are unchanged.
+
 ### Changed
 
 - **`list`, `query` and `relations` without `--kind` now cover knowledge and memories (OSS-168).** The docs said "both", but the CLI sent no `type`, so the API read knowledge only, and a memory saved with the default `ingest` never came back from the default `list` or `query`. They now send `type=all`, and `--kind all` is accepted. `relations` reads knowledge, then memory when knowledge has no relations, because the API's `type=all` on that route reads knowledge only. To keep the old output, pass `--kind knowledge`.

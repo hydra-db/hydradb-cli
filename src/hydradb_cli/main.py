@@ -20,6 +20,7 @@ Canonical commands:
     connectors Sync external sources (Slack, GitHub, Notion, …)
     doctor     Check config and API reachability
     login / logout / config   Authentication and configuration
+    telemetry  Turn usage telemetry off or on
 
 Every legacy command (tenant, memories, knowledge, recall, fetch, whoami)
 remains available as a deprecated alias.
@@ -30,7 +31,7 @@ from typing import Any
 import typer
 from typer.core import TyperGroup
 
-from hydradb_cli import __version__
+from hydradb_cli import __version__, telemetry
 from hydradb_cli.commands import (
     auth,
     canonical,
@@ -41,9 +42,10 @@ from hydradb_cli.commands import (
     knowledge,
     memories,
     recall,
+    telemetry_cmd,
     tenant,
 )
-from hydradb_cli.output import console, set_output_format
+from hydradb_cli.output import CommandFailed, console, set_output_format
 
 _OUTPUT_FLAGS = ("-o", "--output")
 _OUTPUT_VALUES = ("human", "json")
@@ -104,11 +106,64 @@ def hoist_output_flag(args: list[str], root: Any, ctx: Any) -> list[str]:
     return hoisted + rest
 
 
+def command_path(args: list[str], root: Any, ctx: Any) -> list[str]:
+    """The registered command names that ``args`` select, e.g. ``["database", "create"]``.
+
+    Only names from the command tree, never an argument or option value, so
+    telemetry can say which command failed without saying what it was given.
+    """
+    path: list[str] = []
+    command = root
+    tokens = iter(args)
+    for arg in tokens:
+        if arg == "--":
+            break
+        if arg.startswith("-"):
+            if "=" not in arg and _takes_value(command, ctx, arg):
+                next(tokens, None)
+            continue
+        sub = command.get_command(ctx, arg) if hasattr(command, "get_command") else None
+        if sub is None:
+            break
+        path.append(arg)
+        command = sub
+    return path
+
+
+def _failure_class(exc: Exception) -> dict[str, Any] | None:
+    """Telemetry's account of why a command stopped, or ``None`` when it did not fail.
+
+    ``print_error`` names its class. A Click usage error carries ``exit_code``
+    and ``show``. A plain ``typer.Exit`` is a chosen exit code (``verify``
+    returns 3 for "not ready"), and ``typer.Abort`` is the user cancelling.
+    """
+    if isinstance(exc, CommandFailed):
+        return {"error_class": exc.error_class, "http_status": exc.http_status}
+    if isinstance(exc, (typer.Exit, typer.Abort)):
+        return None
+    if hasattr(exc, "exit_code") and hasattr(exc, "show"):
+        return {"error_class": "usage_error"}
+    return {"error_class": "unhandled_exception", "exception_type": type(exc).__name__}
+
+
 class _OutputAnywhereGroup(TyperGroup):
-    """The root group: accepts ``-o/--output`` after the subcommand as well."""
+    """The root group: accepts ``-o/--output`` after the subcommand, and reports telemetry."""
 
     def parse_args(self, ctx, args):  # type: ignore[no-untyped-def]
-        return super().parse_args(ctx, hoist_output_flag(list(args), self, ctx))
+        args = hoist_output_flag(list(args), self, ctx)
+        if not ctx.resilient_parsing:  # shell completion runs no command
+            ctx.meta["hydradb.command"] = command_path(args, self, ctx)
+            telemetry.on_start(ctx.meta["hydradb.command"])
+        return super().parse_args(ctx, args)
+
+    def invoke(self, ctx):  # type: ignore[no-untyped-def]
+        try:
+            return super().invoke(ctx)
+        except Exception as exc:
+            failure = _failure_class(exc)
+            if failure is not None:
+                telemetry.command_failed(ctx.meta.get("hydradb.command", []), **failure)
+            raise
 
 
 app = typer.Typer(
@@ -188,6 +243,7 @@ app.command(name="login", help="Authenticate with HydraDB and save credentials."
 app.command(name="logout", help="Remove stored credentials.")(auth.logout)
 app.command(name="whoami", help="[dim](deprecated)[/dim] Show auth status — use 'hydradb doctor'.")(auth.whoami)
 app.add_typer(config_cmd.app, name="config", help="CLI [bold]configuration[/bold].")
+app.add_typer(telemetry_cmd.app, name="telemetry", help="Usage [bold]telemetry[/bold]: status, disable, enable.")
 
 # ── Deprecated command aliases (kept working; each emits a stderr warning) ────
 app.add_typer(tenant.app, name="tenant", help="[dim](deprecated)[/dim] use 'hydradb database'.")
