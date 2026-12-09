@@ -272,6 +272,117 @@ class TestIngest:
         assert "--kind must be one of" in result.output
         w.context.ingest.assert_not_called()
 
+    def test_ingest_memory_failed_count_exits_nonzero_and_keeps_json(self):
+        _auth()
+        response = {
+            "success_count": 0,
+            "failed_count": 1,
+            "results": [{"id": "mem-1", "status": "failed", "error": "Invalid memory format"}],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--text", "nope"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "Invalid memory format" in result.stderr
+
+    def test_ingest_memory_failed_item_without_count_exits_nonzero(self):
+        _auth()
+        response = {"success_count": 1, "results": [{"id": "mem-1", "status": "failed"}]}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "ingest", "--text", "nope"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "status=failed" in result.stderr
+
+    def test_ingest_memory_partial_failure_exits_nonzero(self):
+        _auth()
+        response = {
+            "success_count": 1,
+            "failed_count": 1,
+            "results": [
+                {"id": "ok-1", "status": "queued"},
+                {"id": "bad-1", "status": "errored", "error": "rejected"},
+            ],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--text", "mixed"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "rejected" in result.stderr
+
+    def test_deprecated_memories_add_exits_nonzero_on_failed_item(self):
+        _auth()
+        response = {"failed_count": 1, "results": [{"source_id": "mem-1", "status": "failed"}]}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "memories", "add", "--text", "nope"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "deprecated" in result.stderr
+        assert "mem-1" in result.stderr
+
+    def test_ingest_knowledge_text_failed_item_exits_nonzero_and_keeps_json(self):
+        _auth()
+        response = {
+            "success": False,
+            "success_count": 0,
+            "failed_count": 1,
+            "results": [
+                {
+                    "source_id": "stable-id",
+                    "status": "failed",
+                    "error": "Source already exists and upsert is false",
+                }
+            ],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(
+                app,
+                [
+                    "--output",
+                    "json",
+                    "ingest",
+                    "--kind",
+                    "knowledge",
+                    "--text",
+                    "replacement",
+                    "--source-id",
+                    "stable-id",
+                ],
+            )
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "Source already exists and upsert is false" in result.stderr
+
+    def test_ingest_knowledge_text_human_does_not_claim_success_on_failure(self):
+        _auth()
+        response = {
+            "failed_count": 1,
+            "results": [{"id": "k1", "status": "failed", "error": "rejected"}],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--kind", "knowledge", "--text", "notes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "uploaded" not in result.stdout.lower()
+        assert "rejected" in result.stdout
+        assert "knowledge ingest failed" in result.stderr
+
+    def test_deprecated_knowledge_upload_text_exits_nonzero_on_failed_item(self):
+        _auth()
+        response = {"results": [{"id": "k1", "status": "failed", "error": "rejected"}]}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["-o", "json", "knowledge", "upload-text", "--text", "notes"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "deprecated" in result.stderr
+        assert "rejected" in result.stderr
+
     def test_ingest_files_loops(self, tmp_path):
         _auth()
         f1 = tmp_path / "a.txt"

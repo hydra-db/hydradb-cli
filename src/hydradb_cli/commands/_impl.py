@@ -296,14 +296,89 @@ def do_feedback(
 
 # ── ingest ───────────────────────────────────────────────────────────────────
 
+# Item statuses that mean the API did not store the item. File ingest treats
+# the same two as a failed row (see ``do_ingest_knowledge_files``).
+_REJECTED_ITEM_STATUSES = {"failed", "errored"}
+
+
+def _positive_count(value: object) -> int:
+    """A failure count from a JSON body, or 0 when the field is absent or not a count."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if value > 0 else 0
+
+
+def _rejected_ingest_items(result: object) -> list[dict]:
+    """Items whose ``status`` is ``failed`` (or ``errored``)."""
+    if not isinstance(result, dict):
+        return []
+    results = result.get("results")
+    if not isinstance(results, list):
+        return []
+    return [
+        item
+        for item in results
+        if isinstance(item, dict) and str(item.get("status", "")).lower() in _REJECTED_ITEM_STATUSES
+    ]
+
+
+def _ingest_reports_failure(result: object) -> bool:
+    """True when an HTTP-success body still reports a rejected memory or text item.
+
+    The API can set ``failed_count`` without repeating every item, and it can
+    mark an item ``status: failed`` when the count is omitted. Either one means
+    the write did not fully succeed.
+    """
+    if not isinstance(result, dict):
+        return False
+    if _positive_count(result.get("failed_count", 0)):
+        return True
+    return bool(_rejected_ingest_items(result))
+
+
+def _reported_failed_count(result: dict) -> int:
+    return max(_positive_count(result.get("failed_count", 0)), len(_rejected_ingest_items(result)))
+
+
+def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
+    """Exit 1 after the result is already on stdout.
+
+    Same contract as file ingest: JSON mode keeps the server body on stdout,
+    and the reason goes to stderr, so a pipeline checking ``$?`` cannot treat
+    a rejected write as a success.
+    """
+    if not _ingest_reports_failure(result):
+        return
+    assert isinstance(result, dict)
+    reasons: list[str] = []
+    for item in _rejected_ingest_items(result):
+        sid = item.get("source_id") or item.get("id") or "item"
+        error = item.get("error")
+        status = str(item.get("status") or "failed")
+        reasons.append(f"{sid}: {error}" if error else f"{sid}: status={status}")
+    failed_count = _positive_count(result.get("failed_count", 0))
+    if failed_count > len(reasons):
+        message = result.get("message") or f"{failed_count} {kind} item(s) failed"
+        reasons.append(str(message))
+    if not reasons:
+        reasons.append(f"{failed_count} {kind} item(s) failed")
+    # soft_wrap keeps the server's reason on one line, the way request ids are
+    # printed: a wrapped "upsert is / false" is not something a script can match.
+    err_console.print(
+        "  [hydra.error]\u2717[/hydra.error] " + escape(f"{kind} ingest failed: {'; '.join(reasons)}"),
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=1)
+
 
 def _format_ingest_memory(r: dict, text: str):
     success_count = r.get("success_count", 0)
-    failed_count = r.get("failed_count", 0)
+    failed_count = _reported_failed_count(r)
     preview = text[:80] + "..." if len(text) > 80 else text
 
-    status = "green" if failed_count == 0 else "yellow"
-    mark = "✓" if failed_count == 0 else "!"
+    failed = _ingest_reports_failure(r)
+    status = "green" if not failed else "yellow"
+    mark = "✓" if not failed else "!"
     lines = [
         f"[{status}]{mark}[/{status}] Memory added ({success_count} success, {failed_count} failed)",
         f'[dim]"{preview}"[/dim]',
@@ -351,6 +426,7 @@ def do_ingest_memory(
         ),
     )
     print_result(result, lambda r: _format_ingest_memory(r, text))
+    _exit_if_ingest_rejected(result, kind="memory")
 
 
 def do_ingest_knowledge_text(
@@ -385,16 +461,36 @@ def do_ingest_knowledge_text(
 
     def fmt(r: dict):
         preview = text[:80] + "..." if len(text) > 80 else text
-        lines = [
-            f"[green]✓[/green] Knowledge source uploaded to database [bold]{tid}[/bold]",
-            f'[dim]"{preview}"[/dim]',
-        ]
+        failed = _ingest_reports_failure(r)
+        if failed:
+            lines = [
+                (
+                    f"[yellow]![/yellow] Knowledge source rejected for database [bold]{tid}[/bold]"
+                    f" ({_reported_failed_count(r)} failed)"
+                ),
+                f'[dim]"{preview}"[/dim]',
+            ]
+            border = "yellow"
+        else:
+            lines = [
+                f"[green]✓[/green] Knowledge source uploaded to database [bold]{tid}[/bold]",
+                f'[dim]"{preview}"[/dim]',
+            ]
+            border = "green"
         for item in r.get("results", []):
             sid = item.get("source_id") or item.get("id", "unknown")
-            lines.append(f"[cyan]Source ID:[/cyan] {sid}")
-        return Panel("\n".join(lines), border_style="green", padding=(0, 1))
+            line = f"[cyan]Source ID:[/cyan] {sid}"
+            item_status = item.get("status")
+            if item_status:
+                line += f" [dim]({escape(str(item_status))})[/dim]"
+            lines.append(line)
+            error = item.get("error")
+            if error:
+                lines.append(f"[red]Error:[/red] {escape(str(error))}")
+        return Panel("\n".join(lines), border_style=border, padding=(0, 1))
 
     print_result(result, fmt)
+    _exit_if_ingest_rejected(result, kind="knowledge")
 
 
 def _human_status(raw: str, error_code: str | None = None) -> str:
