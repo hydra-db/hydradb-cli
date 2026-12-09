@@ -436,11 +436,14 @@ def test_file_ingest_sends_accepted_keys(ok, tmp_path):
     run, requests = ok("ingest", *map(str, files))
     assert run.code == 0, run.describe()
     reqs = _ingest_requests(requests)
-    assert len(reqs) == 2
-    for req, f in zip(reqs, files, strict=True):
-        _check_ingest(req)
-        assert req.body["documents"] == {"filename": f.name, "content": f.read_text()}
-        assert req.body["type"] == "knowledge"
+    # OSS-162: both files go in one multipart request, with one metadata item each.
+    assert len(reqs) == 1
+    req = reqs[0]
+    _check_ingest(req)
+    assert req.body["documents"] == [{"filename": f.name, "content": f.read_text()} for f in files]
+    metas = json.loads(req.body["document_metadata"])
+    assert len(metas) == len(files) and len({m["id"] for m in metas}) == len(files)
+    assert req.body["type"] == "knowledge"
 
 
 @pytest.mark.parametrize(

@@ -333,7 +333,7 @@ class _Context(_Resource):
         *,
         kind: str,
         text: str | None = None,
-        documents: File | None = None,
+        documents: File | list[File] | None = None,
         title: str | None = None,
         source_id: str | None = None,
         user_name: str | None = None,
@@ -357,10 +357,10 @@ class _Context(_Resource):
         is reserved for actual FILE uploads where no client id is supplied.
         There is no ``app_sources`` on the SDK path (that was the v1 field).
 
-        Multi-file ingest is a caller-side loop over this method (see
-        ``do_ingest_knowledge_files``); the SDK's ``documents`` takes exactly
-        one file. A file's ``document_metadata`` may carry an ``id``, which the
-        API keeps as the source id in place of its content hash.
+        ``documents`` is one file or a list of files sent in one request (see
+        ``do_ingest_knowledge_files``). ``document_metadata`` is a JSON array
+        with one item per file, in the same order. An item may carry an ``id``,
+        which the API keeps as the source id in place of the content hash.
 
         ``acl`` is the item's whole access list. Only an ``app_knowledge`` item
         carries one: a ``memories`` item has no ACL field, and a
