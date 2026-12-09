@@ -422,6 +422,18 @@ class TestApiRequests:
         assert failures[0]["$groups"] == {"workspace": "ws_abc123"}
         assert "workspace_id" not in failures[1] and "$groups" not in failures[1]
 
+    def test_a_first_login_keeps_the_workspace_the_api_named(self, api, posts):
+        result = runner.invoke(app, ["login", "--api-key", API_KEY, "--database", "db1"])
+        runner.invoke(app, ["list", "--bogus"])
+
+        assert result.exit_code == 0
+        events = _events(posts())
+        assert [e["event"] for e in events] == ["cli_installed", "cli_logged_in", "cli_command_failed"]
+        assert events[1]["properties"]["validation"] == "valid"
+        for event in events[1:]:
+            assert event["properties"]["workspace_id"] == "ws_abc123"
+            assert event["properties"]["$groups"] == {"workspace": "ws_abc123"}
+
     @pytest.mark.parametrize(
         "switch",
         [

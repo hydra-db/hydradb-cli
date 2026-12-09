@@ -66,6 +66,10 @@ _pending: list[threading.Thread] = []
 _command: list[str] | None = None
 # Events captured during the running command: (event, properties, uuid, timestamp).
 _queue: list[tuple[str, dict[str, Any], str, str]] = []
+# A workspace the API named before the install id existed (a first login), as
+# (workspace_id, api_key, origin): its binding needs the install id, so
+# finish() saves it once the first run has created one.
+_unsaved_account: tuple[str, str, str] | None = None
 
 
 # ── Shared analytics sanitizer ───────────────────────────────────────────────
@@ -289,9 +293,9 @@ def finish() -> None:
     install id cannot be saved nothing is sent, or every run would count as an
     install. Runs once per command; later calls do nothing.
     """
-    global _command
-    command, held = _command, list(_queue)
-    _command = None
+    global _command, _unsaved_account
+    command, held, unsaved = _command, list(_queue), _unsaved_account
+    _command, _unsaved_account = None, None
     _queue.clear()
     with contextlib.suppress(Exception):  # telemetry never affects the command
         if command is None or disabled_reason():
@@ -309,6 +313,8 @@ def finish() -> None:
                 events.append(("cli_installed", {}, str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
         if not install_id:
             return
+        if unsaved:
+            _save_account(*unsaved)
         events.extend(held)
         if not events:
             return
@@ -335,9 +341,11 @@ def remember_account(response: httpx.Response) -> None:
 
     An ``httpx`` response hook on every API call. The id is bound to that key
     and API origin, so an event is attributed to it only while the CLI still
-    uses both. It writes only when something changes, and never raises: a hook
-    that raised would fail the API call.
+    uses both. On a first run the binding waits for the install id, which
+    :func:`finish` creates. It never raises: a hook that raised would fail the
+    API call.
     """
+    global _unsaved_account
     with contextlib.suppress(Exception):  # telemetry never affects the command
         workspace_id = response.headers.get("X-HydraDB-Workspace-Id", "")
         if not _WORKSPACE_ID.fullmatch(workspace_id) or disabled_reason():
@@ -345,14 +353,24 @@ def remember_account(response: httpx.Response) -> None:
         scheme, _, api_key = response.request.headers.get("Authorization", "").partition(" ")
         if scheme.lower() != "bearer":
             return
-        binding = _binding(api_key.strip(), _origin(str(response.request.url)))
-        account = {"workspace_id": workspace_id, "binding": binding}
-        if binding and _read_json(_account_file()) != account:
-            _replace_json(_account_file(), account)
+        account = (workspace_id, api_key.strip(), _origin(str(response.request.url)))
+        if _install_id() is None:
+            _unsaved_account = account
+            return
+        _save_account(*account)
+
+
+def _save_account(workspace_id: str, api_key: str, origin: str) -> None:
+    binding = _binding(api_key, origin)
+    account = {"workspace_id": workspace_id, "binding": binding}
+    if binding and _read_json(_account_file()) != account:
+        _replace_json(_account_file(), account)
 
 
 def forget_account() -> None:
     """Drop the remembered workspace id: the saved key is changing or gone."""
+    global _unsaved_account
+    _unsaved_account = None
     with contextlib.suppress(Exception):  # telemetry never affects the command
         _account_file().unlink()
 
