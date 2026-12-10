@@ -682,8 +682,9 @@ def test_doctor(world: World):
     assert world.cfg.api_key not in json.dumps(body)
     human = _ok(world.cli("doctor"))
     assert re.search(r"Reachable\s+│\s+yes", human.stdout), human.stdout
-    unreachable = _ok(world.cli_json("doctor", env={"HYDRADB_BASE_URL": "http://127.0.0.1:9"})).json()
-    assert unreachable["reachable"] is False
+    unreachable_run = world.cli_json("doctor", env={"HYDRADB_BASE_URL": "http://127.0.0.1:9"})
+    assert unreachable_run.code == 1, unreachable_run.describe()
+    assert unreachable_run.json()["reachable"] is False
 
 
 @scenario("doctor.alias.whoami", "whoami")

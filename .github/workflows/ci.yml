@@ -49,6 +49,26 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  # The CLI accepts a range of hydradb-sdk releases. The test job above gets the
+  # newest one; this job runs the same tests on the lowest one in the range.
+  test-sdk-floor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package with the lowest supported hydradb-sdk
+        run: |
+          floor="$(sed -n 's/.*"hydradb-sdk>=\([0-9.]*\),.*/\1/p' pyproject.toml)"
+          test -n "$floor"
+          pip install -e ".[dev]" "hydradb-sdk==$floor"
+
+      - name: Run tests
+        run: pytest -q
+
   dco-check:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'

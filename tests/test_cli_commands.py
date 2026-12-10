@@ -283,6 +283,13 @@ class TestIngest:
             result = runner.invoke(app, ["ingest", str(f), "--markdown"])
         assert result.exit_code != 0
 
+    def test_infer_help_does_not_promise_to_skip_the_graph(self):
+        """OSS-192: the graph is built with --no-infer too, so the help must not tie infer to it."""
+        for argv in (("ingest",), ("memories", "add")):
+            text = _help_text(*argv)
+            assert "build knowledge graph" not in text
+            assert "verbatim" in text
+
     def test_ingest_files_with_no_infer_fails(self, tmp_path):
         _auth()
         f = tmp_path / "a.txt"
@@ -1575,6 +1582,22 @@ class TestDoctor:
             result = runner.invoke(app, ["doctor"])
         assert result.exit_code == 0
         assert "yes" in result.output.lower()
+
+    def test_doctor_unreachable_exits_nonzero(self):
+        """OSS-203: a failed reachability check must not exit 0."""
+        _auth()
+        w = _wrapper()
+        w.databases.readiness.side_effect = RuntimeError("HTTP 404: database t1 does not exist")
+        with _patch_wrapper(w):
+            human = runner.invoke(app, ["doctor"])
+            machine = runner.invoke(app, ["--output", "json", "doctor"])
+        assert human.exit_code == 1
+        assert "does not exist" in human.stdout
+        assert "Health check failed" in human.stderr
+        assert machine.exit_code == 1
+        assert json.loads(machine.stdout)["reachable"] is False
+        error = json.loads(machine.stderr)
+        assert error["success"] is False and "does not exist" in error["error"]
 
     # OSS-189: doctor names where the database comes from, like it does for the key.
     def test_doctor_names_env_var_that_sets_database(self, monkeypatch):
