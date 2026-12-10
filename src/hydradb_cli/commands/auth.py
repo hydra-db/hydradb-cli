@@ -12,6 +12,7 @@ from hydradb_cli.config import (
     database_env_vars,
     get_full_config,
     save_config,
+    validate_base_url,
 )
 from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.output import (
@@ -24,7 +25,7 @@ from hydradb_cli.output import (
     spinner,
     warn_deprecated,
 )
-from hydradb_cli.utils.common import build_wrapper, mask_api_key, resolve_scope_flags
+from hydradb_cli.utils.common import base_url_label, build_wrapper, mask_api_key, resolve_scope_flags
 
 
 def login(
@@ -53,6 +54,12 @@ def login(
 
     if not api_key or not api_key.strip():
         print_error("API key cannot be empty.")
+
+    # Before anything else: the credential below is about to be sent to this URL
+    # in an Authorization header, both by the validation call and by every later
+    # command, so an unvalidated --base-url hands the key to whatever host it names.
+    if base_url is not None:
+        base_url = validate_base_url(base_url, source="--base-url")
 
     validation_warning: str | None = None
 
@@ -174,7 +181,7 @@ def whoami() -> None:
     if sub_tenant:
         pairs.append(("Collection", sub_tenant))
 
-    pairs.append(("Base URL", cfg["base_url"]))
+    pairs.append(("Base URL", base_url_label(cfg)))
     pairs.append(("Config File", cfg["config_file"]))
 
     table = make_kv_table(pairs)
