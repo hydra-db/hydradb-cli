@@ -6,6 +6,7 @@ import sys
 
 import httpx
 
+from hydradb_cli import __version__, telemetry
 from hydradb_cli.config import (
     DEFAULT_TIMEOUT_SECONDS,
     ENV_TIMEOUT_SECONDS,
@@ -30,7 +31,10 @@ def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        print_error("No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.")
+        print_error(
+            "No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.",
+            error_class="missing_api_key",
+        )
     return key  # type: ignore[return-value]
 
 
@@ -38,7 +42,10 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
     """Get the database (tenant) scope from argument, config, or exit with error."""
     tid = tenant_id or get_database()
     if not tid or not tid.strip():
-        print_error("No database specified. Use --database or run 'hydradb config set database <id>'.")
+        print_error(
+            "No database specified. Use --database or run 'hydradb config set database <id>'.",
+            error_class="missing_database",
+        )
     return tid  # type: ignore[return-value]
 
 
@@ -81,6 +88,10 @@ def get_timeout_seconds() -> float:
     return seconds
 
 
+# Names the CLI to the API on every request (ENG-6009). The API reads "<name>/<version>".
+CLIENT_HEADERS = {"X-HydraDB-Client": f"hydradb-cli/{__version__}"}
+
+
 def build_wrapper(
     api_key: str,
     base_url: str | None = None,
@@ -94,6 +105,8 @@ def build_wrapper(
         database=database,
         collection=collection,
         timeout=get_timeout_seconds(),
+        headers=CLIENT_HEADERS,
+        on_response=telemetry.remember_account,
     )
 
 
@@ -111,6 +124,8 @@ def get_wrapper() -> HydraDB:
         collection=get_collection(),
         graph_collection=get_graph_collection(),
         timeout=get_timeout_seconds(),
+        headers=CLIENT_HEADERS,
+        on_response=telemetry.remember_account,
     )
 
 
@@ -146,19 +161,24 @@ _STATUS_HINTS = {
 def handle_api_error(e: HydraDBClientError, hint: str | None = None) -> None:
     """Print an API error with its HTTP status and the server's message, then exit."""
     if e.status_code == 0:
-        print_error(f"Connection error: {e.detail}")
+        print_error(f"Connection error: {e.detail}", error_class="network_error")
     label = _STATUS_LABELS.get(e.status_code, "API error")
     msg = _extract_error_message(e.detail)
     hint = hint or _STATUS_HINTS.get(e.status_code)
     print_error(
         " ".join(part for part in (f"{label} (HTTP {e.status_code}):", msg, hint) if part),
         request_id=getattr(e, "request_id", None),
+        error_class="api_error",
+        http_status=e.status_code,
     )
 
 
 def handle_network_error(e: httpx.RequestError) -> None:
     """Format and print a network-level error, then exit."""
-    print_error(f"Network error: Unable to reach the HydraDB API. Check your connection and base URL. ({e})")
+    print_error(
+        f"Network error: Unable to reach the HydraDB API. Check your connection and base URL. ({e})",
+        error_class="network_error",
+    )
 
 
 def validate_range(value: float, name: str, low: float, high: float) -> None:

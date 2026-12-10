@@ -27,6 +27,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
   - [login / logout](#login--logout)
   - [config](#config)
 - [Environment Variables](#environment-variables)
+- [Telemetry](#telemetry)
 - [Running Tests](#running-tests)
 - [License](#license)
 
@@ -761,6 +762,8 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |
 | `HYDRADB_TIMEOUT_SECONDS` | How long one request waits for the API before the command fails (default `60`) | none |
 | `HYDRADB_CONNECTOR_CREDENTIALS` | Connector credentials as a JSON object, for non-interactive `connectors create` | — |
+| `HYDRADB_TELEMETRY` | `0` turns [telemetry](#telemetry) off | — |
+| `DO_NOT_TRACK` | `1` turns [telemetry](#telemetry) off | — |
 
 `HYDRADB_GRAPH_COLLECTION` deliberately does **not** fall back to
 `HYDRADB_COLLECTION`: a context collection names a memory/knowledge partition
@@ -770,6 +773,30 @@ collection you never chose — which reads an empty graph rather than failing.
 The canonical `HYDRADB_*` name wins when both it and its deprecated alias are
 set. The CLI aliases only its own historical `HYDRA_DB_*` prefix — it does not
 read other clients' env prefixes.
+
+---
+
+## Telemetry
+
+Release builds send a few anonymous usage events to HydraDB's PostHog project, for actions the API never sees:
+
+| Event | When |
+|-------|------|
+| `cli_installed` | The first run on a machine. It also prints a one-time notice to stderr. |
+| `cli_logged_in` | `hydradb login` saved credentials, and whether the key was checked against the API. |
+| `cli_command_failed` | A command failed: the command name (for example `database create`) and an error class such as `usage_error`, `missing_api_key`, `network_error`, `api_error` with its HTTP status, or the exception type of a crash. |
+
+Every event carries a random install id kept in `~/.hydradb/telemetry.json`, the CLI and Python versions, the OS, whether it ran in CI, and the workspace id when the API has named it for your key. Events never contain arguments, content, error messages, API keys or emails. A source or editable install sends nothing, and neither does a CLI pointed at a customer-hosted HydraDB.
+
+Turn it off with any of:
+
+```bash
+hydradb telemetry disable      # saved as ~/.hydradb/telemetry-disabled; `hydradb telemetry enable` undoes it
+export HYDRADB_TELEMETRY=0
+export DO_NOT_TRACK=1
+```
+
+`hydradb telemetry status` shows whether it is on, and why not. Every API request also sends `X-HydraDB-Client: hydradb-cli/<version>`, so the API can count requests by client.
 
 ---
 

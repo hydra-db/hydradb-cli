@@ -89,7 +89,23 @@ def print_warning(message: str) -> None:
         console.print(f"  [hydra.warning]![/hydra.warning] {message}")
 
 
-def print_error(message: str, exit_code: int = 1, request_id: str | None = None) -> None:
+class CommandFailed(typer.Exit):
+    """The exit :func:`print_error` raises, with a bounded class of the failure for telemetry."""
+
+    def __init__(self, code: int, error_class: str, http_status: int | None = None):
+        super().__init__(code=code)
+        self.error_class = error_class
+        self.http_status = http_status
+
+
+def print_error(
+    message: str,
+    exit_code: int = 1,
+    request_id: str | None = None,
+    *,
+    error_class: str = "command_error",
+    http_status: int | None = None,
+) -> None:
     """Print an error message to stderr and exit.
 
     In json mode the error is a JSON object, still on stderr, so stdout only
@@ -108,7 +124,7 @@ def print_error(message: str, exit_code: int = 1, request_id: str | None = None)
         if request_id:
             # Own line, never wrapped, so the id copies whole.
             err_console.print(f"    [dim]request id: {escape(request_id)}[/dim]", soft_wrap=True)
-    raise typer.Exit(code=exit_code)
+    raise CommandFailed(exit_code, error_class, http_status)
 
 
 def print_result(

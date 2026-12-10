@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Opt-out usage telemetry for actions the API never sees (ENG-6009).** Release builds send `cli_installed` on the first run, `cli_logged_in` after `login`, and `cli_command_failed` with the command name and an error class, never the message. Events carry a random install id, the CLI and Python versions, the OS and, when the API names it, the workspace id; never arguments, content, API keys or emails. The first run prints a notice to stderr. Turn it off with `hydradb telemetry disable`, `HYDRADB_TELEMETRY=0` or `DO_NOT_TRACK=1`. Source installs send nothing.
+- **Every API request sends `X-HydraDB-Client: hydradb-cli/<version>` (ENG-6009),** so the API can count requests by client. The SDK's own headers are unchanged.
+
 ## 0.2.4 - 2026-12-10
 
 ### Changed
