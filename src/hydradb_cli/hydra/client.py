@@ -1177,7 +1177,10 @@ class HydraDB:
         if not db or not str(db).strip():
             raise HydraDBClientError(
                 0,
-                "No database specified. Use --database or run 'hydradb config set tenant_id <id>'.",
+                # `database` is the canonical spelling (CONTRACT §1). Suggesting
+                # the deprecated `tenant_id` sent people to a name the rest of
+                # the CLI no longer documents.
+                "No database specified. Use --database or run 'hydradb config set database <id>'.",
             )
         return db
 
