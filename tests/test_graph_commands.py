@@ -8,6 +8,7 @@ these assert on what was NOT called.
 
 import json
 import re
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -660,6 +661,86 @@ def test_load_rejects_a_missing_file(tmp_path):
 
     assert result.exit_code == 1
     w.graph.query.assert_not_called()
+
+
+def test_load_rejects_a_directory(tmp_path):
+    """A directory is not a file, and must not be reported as a JSON problem."""
+    _auth()
+    w = _wrapper()
+    with _patch(w):
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(tmp_path), "--label", "P", "--key", "id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code == 1
+    assert "Not a regular file" in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def test_load_reports_an_unreadable_file(tmp_path, monkeypatch):
+    """A read that fails must be a one-line error, not a traceback."""
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text("[]")
+    w = _wrapper()
+
+    def unreadable(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    with _patch(w):
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(path), "--label", "P", "--key", "id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code == 1
+    assert "Could not read" in _text(result)
+    assert "Traceback" not in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def test_load_rejects_a_file_that_is_not_utf8(tmp_path):
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_bytes(b'{"ext_id": 1, "name": "\xff\xfe"}\n')
+    w = _wrapper()
+    with _patch(w):
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code == 1
+    assert "is not UTF-8 text" in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def test_load_reads_the_file_as_utf8_not_the_locale_encoding(tmp_path):
+    """The file is JSON, so it is UTF-8 whatever the machine's locale says.
+
+    Decoded with the locale encoding instead, the name arrives as mojibake (or
+    fails outright on a cp1252 box).
+    """
+    _auth()
+    rows = [{"ext_id": 1, "name": "Zoë"}]
+    path = tmp_path / "rows.json"
+    path.write_bytes(json.dumps(rows, ensure_ascii=False).encode("utf-8"))
+
+    w = _wrapper()
+    with _patch(w):
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code == 0
+    assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
 
 
 # ── scope ────────────────────────────────────────────────────────────────────
