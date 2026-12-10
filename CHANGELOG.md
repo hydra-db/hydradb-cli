@@ -7,6 +7,8 @@
 - **Opt-out usage telemetry for actions the API never sees (ENG-6009).** Release builds send `cli_installed` on the first run, `cli_logged_in` after `login`, and `cli_command_failed` with the command name and an error class, never the message. Events carry a random install id, the CLI and Python versions, the OS and, when the API names it, the workspace id; never arguments, content, API keys or emails. The first run prints a notice to stderr. Turn it off with `hydradb telemetry disable`, `HYDRADB_TELEMETRY=0` or `DO_NOT_TRACK=1`. Source installs send nothing.
 - **Every API request sends `X-HydraDB-Client: hydradb-cli/<version>` (ENG-6009),** so the API can count requests by client. The SDK's own headers are unchanged.
 
+## 0.2.4 - 2026-12-10
+
 ### Changed
 
 - **`list`, `query` and `relations` without `--kind` now cover knowledge and memories (OSS-168).** The docs said "both", but the CLI sent no `type`, so the API read knowledge only, and a memory saved with the default `ingest` never came back from the default `list` or `query`. They now send `type=all`, and `--kind all` is accepted. `relations` reads knowledge, then memory when knowledge has no relations, because the API's `type=all` on that route reads knowledge only. To keep the old output, pass `--kind knowledge`.
@@ -19,8 +21,6 @@
 - **API errors now show the request id (OSS-155).** JSON-mode errors carry a `request_id` key, and human-mode errors print a `request id: ...` line, so the user can quote the failed request to support.
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
-
-### Fixed
 
 - **Installing the CLI no longer downgrades or blocks your `hydradb-sdk` (OSS-169).** The CLI pinned one SDK version exactly (`==2.1.7`; 0.2.0 pinned `==2.1.2`). In an environment that already had a newer SDK, pip replaced it with the old one, and uv refused the install. The CLI now accepts `hydradb-sdk>=2.1.7,<3`. It works on 2.1.8: the wrapper still sends `app_knowledge` (2.1.8 has no keyword for it), sends the same credentials body to `connectors rotate-credentials` (2.1.8 renamed the keyword), and reads a 2xx answer that 2.1.8's stricter response models reject as plain JSON. CI also runs the tests on the floor, 2.1.7.
 - `hydradb doctor` exits with code 1 when the reachability check fails, for example a bad API key or a missing database. Before, it printed "Reachable: no" and exited 0, so scripts read a broken setup as healthy (OSS-203).
