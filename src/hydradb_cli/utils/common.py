@@ -20,9 +20,17 @@ from hydradb_cli.output import print_error, warn_deprecated
 
 
 def mask_api_key(key: str) -> str:
-    """Mask an API key for display, showing only prefix and suffix."""
-    if len(key) > 12:
+    """Mask an API key for display, showing only prefix and suffix.
+
+    The visible part is a fixed few characters at each end, chosen so that no
+    key ever shows most of itself: a short key is hidden completely rather than
+    half-revealed, because the point of the mask is that the value cannot be
+    reconstructed from what is printed.
+    """
+    if len(key) >= 24:
         return f"{key[:8]}...{key[-4:]}"
+    if len(key) >= 16:
+        return f"{key[:4]}...{key[-4:]}"
     return "***"
 
 
