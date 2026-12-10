@@ -260,6 +260,19 @@ class TestScope:
         assert exc.value.status_code == 0
         assert "database" in exc.value.detail.lower()
 
+    def test_missing_database_hint_names_the_canonical_config_key(self):
+        """The suggested command must use the name the CLI documents.
+
+        It pointed at `config set tenant_id`, the deprecated spelling, so the
+        fix a user copied from the error was one the rest of the CLI no longer
+        mentions (CONTRACT §1: `database` is canonical).
+        """
+        w = HydraDB(token="x", base_url="http://test.local")
+        with pytest.raises(HydraDBClientError) as exc:
+            w.context.query(query="q")
+        assert "config set database" in exc.value.detail
+        assert "tenant_id" not in exc.value.detail
+
 
 class TestErrorTranslation:
     def test_bad_request_becomes_client_error(self):
@@ -846,6 +859,117 @@ class TestDeleteCollection:
         with pytest.raises(HydraDBClientError) as exc:
             self._wrapper().databases.delete_collection(collection="support")
         assert exc.value.status_code == 0
+
+
+# The four calls that send their own HTTP request instead of going through the
+# SDK: the httpx function each one uses, the call to make, the data a JSON 200
+# would carry, what the caller sees back from it, and what an empty 204 means
+# for that caller.
+_HAND_ROLLED_PATHS = {
+    "raw_get": {
+        "http": "get",
+        "call": lambda w: w._raw_get("/connectors/providers"),
+        "data": {"ok": True},
+        "result": {"ok": True},
+        "empty": {},
+    },
+    "raw_post": {
+        "http": "post",
+        "call": lambda w: w._raw_post("/query", json_body={"query": "x"}),
+        "data": {"ok": True},
+        # _raw_post hands the envelope back whole; its callers unwrap it.
+        "result": {"success": True, "data": {"ok": True}, "meta": {}},
+        "empty": None,
+    },
+    "graph_request": {
+        "http": "request",
+        "call": lambda w: w.graph.query(query="MATCH (n) RETURN n"),
+        "data": [{"n": 1}],
+        "result": [{"n": 1}],
+        "empty": [],
+    },
+    "delete_collection": {
+        "http": "request",
+        "call": lambda w: w.databases.delete_collection(collection="c1"),
+        "data": {"ok": True},
+        "result": {"ok": True},
+        "empty": {},
+    },
+}
+
+
+class TestUnexpectedResponseGate:
+    """A redirect or a non-JSON 200 is an error on every hand-rolled path.
+
+    These calls bypass the SDK, so each of them used to be able to hand back an
+    empty result for a response that carried no result at all — a proxy's HTML
+    page, or a redirect whose body is empty. They share one gate, so they are
+    tested together: `graph load` counting a batch it never loaded is one
+    symptom, a query answering "nothing found" that was never answered is
+    another.
+    """
+
+    @staticmethod
+    def _wrapper():
+        return HydraDB(token="tok", base_url="http://test.local", database="db_test")
+
+    @staticmethod
+    def _serve(monkeypatch, name, response):
+        monkeypatch.setattr(httpx, _HAND_ROLLED_PATHS[name]["http"], lambda *args, **kwargs: response)
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_is_an_error(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(301, headers={"Location": "https://elsewhere.example/login", "x-request-id": "req-1"}),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 301
+        # The target is what makes a redirect fixable, and the API's request id
+        # still rides along for support.
+        assert "elsewhere.example" in exc.value.detail
+        assert exc.value.request_id == "req-1"
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_with_a_json_body_is_still_a_redirect(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(
+                302,
+                json={"success": True, "data": {"ok": True}, "meta": {}},
+                headers={"Location": "https://elsewhere.example/login"},
+            ),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_non_json_success_is_an_error(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(200, text="<html>captive portal</html>", headers={"content-type": "text/html"}),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 200
+        assert "captive portal" in exc.value.detail
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_json_success_still_works(self, monkeypatch, name):
+        data = _HAND_ROLLED_PATHS[name]["data"]
+        self._serve(monkeypatch, name, httpx.Response(200, json={"success": True, "data": data, "meta": {}}))
+        assert _HAND_ROLLED_PATHS[name]["call"](self._wrapper()) == _HAND_ROLLED_PATHS[name]["result"]
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_an_empty_success_is_still_an_empty_result(self, monkeypatch, name):
+        # A 204 delete and a graph write with no RETURN are successes.
+        self._serve(monkeypatch, name, httpx.Response(204))
+        assert _HAND_ROLLED_PATHS[name]["call"](self._wrapper()) == _HAND_ROLLED_PATHS[name]["empty"]
 
 
 class TestFeedback:

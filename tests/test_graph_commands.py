@@ -11,13 +11,14 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
 import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
-from hydradb_cli.hydra import HydraDBClientError
+from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.main import app
 
 runner = CliRunner()
@@ -663,6 +664,7 @@ def test_load_rejects_a_missing_file(tmp_path):
     w.graph.query.assert_not_called()
 
 
+<<<<<<< HEAD
 def test_load_rejects_a_directory(tmp_path):
     """A directory is not a file, and must not be reported as a JSON problem."""
     _auth()
@@ -733,14 +735,48 @@ def test_load_reads_the_file_as_utf8_not_the_locale_encoding(tmp_path):
 
     w = _wrapper()
     with _patch(w):
+=======
+@pytest.mark.parametrize(
+    ("status", "kwargs"),
+    [
+        (200, {"text": "<html>captive portal</html>", "headers": {"content-type": "text/html"}}),
+        (301, {"headers": {"Location": "https://elsewhere.example/login"}}),
+    ],
+    ids=["html-200", "redirect-301"],
+)
+def test_load_does_not_count_a_batch_the_server_did_not_accept(tmp_path, monkeypatch, status, kwargs):
+    """A proxy's HTML page or a redirect is not a loaded batch.
+
+    The load counted every batch the request did not raise on, so a captive
+    portal answering 200 (or an empty 301) reported every row as ingested while
+    nothing had been written. This runs the real wrapper, so the HTTP response
+    travels the same path it does in production.
+    """
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps([{"ext_id": 1}, {"ext_id": 2}]))
+
+    w = HydraDB(token="test-key", base_url="http://test.local", database="t1", graph_collection="default")
+
+    def fake_request(method, url, **request_kwargs):
+        return httpx.Response(status, request=httpx.Request(method, url), **kwargs)
+
+    monkeypatch.setattr(httpx, "request", fake_request)
+    with patch("hydradb_cli.commands.graph.get_wrapper", return_value=w):
+>>>>>>> origin/fix/response-3xx-gate-tenant-id-hint
         result = runner.invoke(
             app,
             ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
             env=_WIDE,
         )
 
+<<<<<<< HEAD
     assert result.exit_code == 0
     assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
+=======
+    assert result.exit_code != 0
+    assert "Loaded " not in _text(result)
+>>>>>>> origin/fix/response-3xx-gate-tenant-id-hint
 
 
 # ── scope ────────────────────────────────────────────────────────────────────

@@ -92,8 +92,22 @@ def _read_body(response: httpx.Response) -> Any:
 
     Raises :class:`HydraDBClientError` with the server's message on an error
     status. A success that is not JSON raises too, naming what came back: a
-    proxy can answer 200 with an HTML page, and that page is not a result.
+    proxy can answer 200 with an HTML page, and that page is not a result. So
+    does a redirect.
     """
+    # httpx does not follow redirects, so a moved endpoint, a login portal or a
+    # proxy in front of the API hands the 3xx back as the response. Its body is
+    # often empty and sometimes JSON, either of which used to pass for a
+    # successful empty result: `graph load` counted the batch as loaded and a
+    # query answered "nothing found". Naming the target is what makes it
+    # fixable — the base URL is nearly always the problem.
+    if response.is_redirect:
+        target = response.headers.get("location", "another location")
+        raise HydraDBClientError(
+            response.status_code,
+            f"Unexpected redirect to {target}. Check the base URL (it should be https://, with no redirect).",
+            request_id_from(response.headers),
+        )
     try:
         body = response.json() if response.content else None
     except ValueError:
@@ -1163,7 +1177,10 @@ class HydraDB:
         if not db or not str(db).strip():
             raise HydraDBClientError(
                 0,
-                "No database specified. Use --database or run 'hydradb config set tenant_id <id>'.",
+                # `database` is the canonical spelling (CONTRACT §1). Suggesting
+                # the deprecated `tenant_id` sent people to a name the rest of
+                # the CLI no longer documents.
+                "No database specified. Use --database or run 'hydradb config set database <id>'.",
             )
         return db
 
