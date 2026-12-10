@@ -35,6 +35,7 @@ from hydradb_cli.output import (
     make_kv_table,
     make_table,
     print_error,
+    print_json,
     print_result,
     spinner,
 )
@@ -308,29 +309,50 @@ def _positive_count(value: object) -> int:
     return value if value > 0 else 0
 
 
+def _item_error_text(item: dict) -> str | None:
+    """The item's error when the server sent one.
+
+    ``error: null`` and a blank string are how a queued accept says there is
+    nothing wrong with the item, so those are not errors.
+    """
+    error = item.get("error")
+    if isinstance(error, str):
+        text = error.strip()
+        return text or None
+    if error:
+        return str(error)
+    return None
+
+
+def _item_is_rejected(item: dict) -> bool:
+    status = str(item.get("status", "")).lower()
+    if status in _REJECTED_ITEM_STATUSES:
+        return True
+    return _item_error_text(item) is not None
+
+
 def _rejected_ingest_items(result: object) -> list[dict]:
-    """Items whose ``status`` is ``failed`` (or ``errored``)."""
+    """Items the server did not store: a failed status, or an error with no status."""
     if not isinstance(result, dict):
         return []
     results = result.get("results")
     if not isinstance(results, list):
         return []
-    return [
-        item
-        for item in results
-        if isinstance(item, dict) and str(item.get("status", "")).lower() in _REJECTED_ITEM_STATUSES
-    ]
+    return [item for item in results if isinstance(item, dict) and _item_is_rejected(item)]
 
 
 def _ingest_reports_failure(result: object) -> bool:
     """True when an HTTP-success body still reports a rejected memory or text item.
 
-    The API can set ``failed_count`` without repeating every item, and it can
-    mark an item ``status: failed`` when the count is omitted. Either one means
-    the write did not fully succeed.
+    The API can set ``failed_count`` without repeating every item, mark an item
+    ``status: failed`` when the count is omitted, put the reason only in
+    ``error``, or set ``success`` to false with neither of those. Any one of
+    them means the write did not fully succeed.
     """
     if not isinstance(result, dict):
         return False
+    if result.get("success") is False:
+        return True
     if _positive_count(result.get("failed_count", 0)):
         return True
     return bool(_rejected_ingest_items(result))
@@ -340,6 +362,20 @@ def _reported_failed_count(result: dict) -> int:
     return max(_positive_count(result.get("failed_count", 0)), len(_rejected_ingest_items(result)))
 
 
+def _non_object_label(result: object) -> str:
+    if result is None:
+        return "null"
+    if isinstance(result, list):
+        return "a list"
+    if isinstance(result, str):
+        return "a string"
+    if isinstance(result, bool):
+        return "a boolean"
+    if isinstance(result, (int, float)):
+        return "a number"
+    return f"a {type(result).__name__}"
+
+
 def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
     """Exit 1 after the result is already on stdout.
 
@@ -347,27 +383,50 @@ def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
     and the reason goes to stderr, so a pipeline checking ``$?`` cannot treat
     a rejected write as a success.
     """
-    if not isinstance(result, dict) or not _ingest_reports_failure(result):
+    if not isinstance(result, dict):
+        # A list or other non-object cannot be formatted, and it is not a
+        # stored write. Say so instead of raising AttributeError in human mode.
+        reason = f"response was {_non_object_label(result)}, not an object"
+    elif not _ingest_reports_failure(result):
         return
-    reasons: list[str] = []
-    for item in _rejected_ingest_items(result):
-        sid = item.get("source_id") or item.get("id") or "item"
-        error = item.get("error")
-        status = str(item.get("status") or "failed")
-        reasons.append(f"{sid}: {error}" if error else f"{sid}: status={status}")
-    # ``message`` is not a failure reason. A real accept body uses it for the
-    # "uploaded successfully … poll indexing_status" note, including the word
-    # "errored", so copying it to stderr would report a rejection as a success.
-    failed_count = _positive_count(result.get("failed_count", 0))
-    if failed_count > len(reasons) or not reasons:
-        reasons.append(f"{failed_count} {kind} item(s) failed")
+    else:
+        reasons: list[str] = []
+        for item in _rejected_ingest_items(result):
+            sid = item.get("source_id") or item.get("id") or "item"
+            error = _item_error_text(item)
+            status = str(item.get("status") or "failed")
+            reasons.append(f"{sid}: {error}" if error else f"{sid}: status={status}")
+        # ``message`` is not a failure reason. A real accept body uses it for the
+        # "uploaded successfully … poll indexing_status" note, including the word
+        # "errored", so copying it to stderr would report a rejection as a success.
+        failed_count = _positive_count(result.get("failed_count", 0))
+        if failed_count > len(reasons):
+            reasons.append(f"{failed_count} {kind} item(s) failed")
+        if not reasons and result.get("success") is False:
+            reasons.append("the server reported success: false")
+        if not reasons:
+            reasons.append(f"{failed_count} {kind} item(s) failed")
+        reason = "; ".join(reasons)
     # soft_wrap keeps the server's reason on one line, the way request ids are
     # printed: a wrapped "upsert is / false" is not something a script can match.
     err_console.print(
-        "  [hydra.error]\u2717[/hydra.error] " + escape(f"{kind} ingest failed: {'; '.join(reasons)}"),
+        "  [hydra.error]\u2717[/hydra.error] " + escape(f"{kind} ingest failed: {reason}"),
         soft_wrap=True,
     )
     raise typer.Exit(code=1)
+
+
+def _present_ingest(result: object, formatter: Callable[[dict], Panel], *, kind: str) -> None:
+    """Show the body, then exit 1 when it reports a rejection or is not an object.
+
+    Human mode never calls the formatter on a non-object: that formatter reads
+    dict fields and would raise AttributeError. JSON mode still prints the body.
+    """
+    if isinstance(result, dict):
+        print_result(result, formatter)
+    elif get_output_format() == "json":
+        print_json(result)
+    _exit_if_ingest_rejected(result, kind=kind)
 
 
 def _format_ingest_memory(r: dict, text: str):
@@ -378,8 +437,12 @@ def _format_ingest_memory(r: dict, text: str):
     failed = _ingest_reports_failure(r)
     status = "green" if not failed else "yellow"
     mark = "✓" if not failed else "!"
-    if failed and not _positive_count(success_count):
-        headline = f"[{status}]{mark}[/{status}] Memory was not stored ({failed_count} failed)"
+    # A partial write still stored something. success: false, or a zero success
+    # count, did not, so the headline must not say the memory was added.
+    stored_some = _positive_count(success_count) and r.get("success") is not False
+    detail = f" ({failed_count} failed)" if failed_count else ""
+    if failed and not stored_some:
+        headline = f"[{status}]{mark}[/{status}] Memory was not stored{detail}"
     else:
         headline = f"[{status}]{mark}[/{status}] Memory added ({success_count} success, {failed_count} failed)"
     lines = [headline, f'[dim]"{escape(preview)}"[/dim]']
@@ -392,10 +455,10 @@ def _format_ingest_memory(r: dict, text: str):
         # v2 returns `id`; keep `source_id` as a fallback so neither renders "unknown".
         sid = item.get("source_id") or item.get("id", "unknown")
         item_status = item.get("status", "unknown")
-        error = item.get("error")
+        error = _item_error_text(item)
         lines.append(f"[cyan]Source ID:[/cyan] {escape(str(sid))} [dim]({escape(str(item_status))})[/dim]")
         if error:
-            lines.append(f"[red]Error:[/red] {escape(str(error))}")
+            lines.append(f"[red]Error:[/red] {escape(error)}")
     return Panel("\n".join(lines), border_style=status, padding=(0, 1))
 
 
@@ -430,8 +493,7 @@ def do_ingest_memory(
             collection=stid,
         ),
     )
-    print_result(result, lambda r: _format_ingest_memory(r, text))
-    _exit_if_ingest_rejected(result, kind="memory")
+    _present_ingest(result, lambda r: _format_ingest_memory(r, text), kind="memory")
 
 
 def do_ingest_knowledge_text(
@@ -470,11 +532,10 @@ def do_ingest_knowledge_text(
         shown = escape(preview)
         database = escape(str(tid))
         if failed:
+            count = _reported_failed_count(r)
+            detail = f" ({count} failed)" if count else ""
             lines = [
-                (
-                    f"[yellow]![/yellow] Knowledge source rejected for database [bold]{database}[/bold]"
-                    f" ({_reported_failed_count(r)} failed)"
-                ),
+                f"[yellow]![/yellow] Knowledge source rejected for database [bold]{database}[/bold]{detail}",
                 f'[dim]"{shown}"[/dim]',
             ]
             border = "yellow"
@@ -496,13 +557,12 @@ def do_ingest_knowledge_text(
             if item_status:
                 line += f" [dim]({escape(str(item_status))})[/dim]"
             lines.append(line)
-            error = item.get("error")
+            error = _item_error_text(item)
             if error:
-                lines.append(f"[red]Error:[/red] {escape(str(error))}")
+                lines.append(f"[red]Error:[/red] {escape(error)}")
         return Panel("\n".join(lines), border_style=border, padding=(0, 1))
 
-    print_result(result, fmt)
-    _exit_if_ingest_rejected(result, kind="knowledge")
+    _present_ingest(result, fmt, kind="knowledge")
 
 
 def _human_status(raw: str, error_code: str | None = None) -> str:

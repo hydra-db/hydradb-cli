@@ -420,6 +420,88 @@ class TestIngest:
         assert "[green]stored[/green]" in flat
         assert "[green]ok[/green]" in flat
 
+    def test_success_false_exits_nonzero_without_claiming_a_stored_memory(self):
+        _auth()
+        response = {"success": False}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", "nope"], env=_WIDE)
+        assert result.exit_code == 1
+        flat = " ".join(result.stdout.split())
+        assert "Memory was not stored" in flat
+        assert "Memory added" not in flat
+        assert "0 failed" not in flat
+        assert "success: false" in result.stderr
+
+    def test_knowledge_success_false_keeps_json_and_exits_nonzero(self):
+        _auth()
+        response = {"success": False}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--kind", "knowledge", "--text", "notes"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "success: false" in result.stderr
+
+    def test_error_without_failed_status_exits_nonzero_and_keeps_json(self):
+        _auth()
+        response = {"results": [{"id": "mem-1", "error": "rejected"}]}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--text", "nope"])
+        assert result.exit_code == 1
+        assert json.loads(result.stdout) == response
+        assert "mem-1: rejected" in result.stderr
+
+    def test_knowledge_error_without_failed_status_does_not_say_uploaded(self):
+        _auth()
+        response = {"results": [{"id": "k1", "error": "rejected"}]}
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--kind", "knowledge", "--text", "notes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "uploaded" not in result.stdout.lower()
+        assert "rejected" in result.stdout
+        assert "k1: rejected" in result.stderr
+
+    def test_blank_item_error_on_a_queued_accept_exits_zero(self):
+        _auth()
+        response = {
+            "success": True,
+            "failed_count": 0,
+            "success_count": 1,
+            "results": [{"id": "k1", "status": "queued", "error": "   "}],
+        }
+        w = _wrapper(**{"context.ingest": response})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--kind", "knowledge", "--text", "notes"])
+        assert result.exit_code == 0
+        assert json.loads(result.stdout) == response
+
+    @pytest.mark.parametrize("kind", ["memory", "knowledge"])
+    @pytest.mark.parametrize("output", ["json", "human"])
+    @pytest.mark.parametrize("body", [[], "not-an-object", 5, None])
+    def test_non_object_ingest_body_exits_nonzero(self, kind, output, body):
+        _auth()
+        w = _wrapper(**{"context.ingest": body})
+        args = (
+            ["ingest", "--kind", "knowledge", "--text", "notes"]
+            if kind == "knowledge"
+            else ["ingest", "--text", "nope"]
+        )
+        if output == "json":
+            args = ["--output", "json", *args]
+        with _patch_wrapper(w):
+            result = runner.invoke(app, args, env=_WIDE if output == "human" else None)
+        assert result.exit_code == 1, result.output
+        assert "not an object" in result.stderr
+        assert "AttributeError" not in (result.stdout + result.stderr)
+        if output == "json":
+            assert json.loads(result.stdout) == body
+        else:
+            assert "uploaded" not in result.stdout.lower()
+            assert "Memory added" not in result.stdout
+
     def test_deprecated_knowledge_upload_text_exits_nonzero_on_failed_item(self):
         _auth()
         response = {"results": [{"id": "k1", "status": "failed", "error": "rejected"}]}
