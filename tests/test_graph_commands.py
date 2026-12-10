@@ -664,7 +664,6 @@ def test_load_rejects_a_missing_file(tmp_path):
     w.graph.query.assert_not_called()
 
 
-<<<<<<< HEAD
 def test_load_rejects_a_directory(tmp_path):
     """A directory is not a file, and must not be reported as a JSON problem."""
     _auth()
@@ -735,7 +734,16 @@ def test_load_reads_the_file_as_utf8_not_the_locale_encoding(tmp_path):
 
     w = _wrapper()
     with _patch(w):
-=======
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code == 0
+    assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
+
+
 @pytest.mark.parametrize(
     ("status", "kwargs"),
     [
@@ -763,20 +771,14 @@ def test_load_does_not_count_a_batch_the_server_did_not_accept(tmp_path, monkeyp
 
     monkeypatch.setattr(httpx, "request", fake_request)
     with patch("hydradb_cli.commands.graph.get_wrapper", return_value=w):
->>>>>>> origin/fix/response-3xx-gate-tenant-id-hint
         result = runner.invoke(
             app,
             ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
             env=_WIDE,
         )
 
-<<<<<<< HEAD
-    assert result.exit_code == 0
-    assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
-=======
     assert result.exit_code != 0
     assert "Loaded " not in _text(result)
->>>>>>> origin/fix/response-3xx-gate-tenant-id-hint
 
 
 # ── scope ────────────────────────────────────────────────────────────────────
