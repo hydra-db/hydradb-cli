@@ -13,6 +13,7 @@ its canonical replacement. The canonical name wins when both are set.
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -118,10 +119,33 @@ def _config_file_error(problem: str) -> NoReturn:
 
 
 def _write_config_file(data: dict) -> None:
+    """Write the config atomically, through a fresh 0600 temp file.
+
+    The file holds the API key, so it must never be world-readable, never be
+    truncated by an interrupted write, and never be written through a path
+    someone else could have prepared. ``mkstemp`` gives all three: an
+    unpredictable name in the config directory, created with ``O_EXCL`` and
+    mode 0600, so a planted file or symlink at that name is an error rather
+    than something we write through. ``os.replace`` then swaps it in, which is
+    atomic on POSIX and on Windows alike.
+    """
     _ensure_config_dir()
-    CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-    # Restrict permissions on config file (contains API key)
-    CONFIG_FILE.chmod(0o600)
+    fd, tmp_name = tempfile.mkstemp(dir=CONFIG_DIR, prefix=".config.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1  # fdopen owns the descriptor from here on
+            fh.write(json.dumps(data, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, CONFIG_FILE)
+    except BaseException:
+        # Any failure before the replace leaves the previous config untouched:
+        # drop the half-written temp file and let the error reach the caller.
+        if fd != -1:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def get_api_key() -> str | None:
