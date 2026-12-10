@@ -8,8 +8,10 @@ import pytest
 import typer
 
 import hydradb_cli.config
+import hydradb_cli.output
 from hydradb_cli.config import (
     DEFAULT_BASE_URL,
+    ENV_ALLOW_INSECURE_HTTP,
     ENV_API_KEY,
     ENV_BASE_URL,
     ENV_SUB_TENANT_ID,
@@ -24,6 +26,7 @@ from hydradb_cli.config import (
     get_sub_tenant_id,
     get_tenant_id,
     save_config,
+    validate_base_url,
 )
 from hydradb_cli.utils.common import get_timeout_seconds, mask_api_key
 
@@ -42,6 +45,7 @@ def clean_config(tmp_path, monkeypatch):
         ENV_TENANT_ID,
         ENV_SUB_TENANT_ID,
         ENV_BASE_URL,
+        ENV_ALLOW_INSECURE_HTTP,
         "HYDRADB_TENANT_ID",
         "HYDRADB_SUB_TENANT_ID",
         "HYDRADB_API_URL",
@@ -53,6 +57,12 @@ def clean_config(tmp_path, monkeypatch):
         "HYDRA_OPENCLAW_TENANT_ID",
     ):
         monkeypatch.delenv(var, raising=False)
+    # The insecure-http warning is once per process, so a test that triggers it
+    # would otherwise silence the next one.
+    hydradb_cli.config._warned_insecure_http = False
+    # The output format is process-global too: a `--output json` test in another
+    # file leaves it set, and then these errors are rendered as JSON.
+    hydradb_cli.output.set_output_format("human")
     yield config_file
 
 
@@ -166,6 +176,199 @@ class TestAtomicConfigWrite:
             save_config(api_key="sk-secret")
 
         assert seen["mode"] == "600"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+    def test_the_config_dir_is_created_private(self, clean_config):
+        """A 0755 ~/.hydradb lists the key's filename to every user on the box."""
+        save_config(api_key="sk-secret")
+        assert oct(clean_config.parent.stat().st_mode)[-3:] == "700"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+    def test_an_existing_config_dir_is_left_alone(self, clean_config):
+        """The directory may predate the CLI, so its mode is not ours to change."""
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(clean_config.parent, 0o750)  # noqa: S103 - the point is a mode this CLI did not choose
+        save_config(api_key="sk-secret")
+        assert oct(clean_config.parent.stat().st_mode)[-3:] == "750"
+        assert oct(clean_config.stat().st_mode)[-3:] == "600"
+
+
+class TestBaseUrlValidation:
+    """The base URL decides who receives the API key.
+
+    Every request carries it in an Authorization header, so an http:// host on
+    the path reads the key in cleartext, and a value httpx misreads sends it
+    somewhere the user did not choose.
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.hydradb.com",
+            "https://api.hydradb.com/",
+            "https://api.hydradb.com/base/path",
+            "https://api.hydradb.com:8443",
+            "https://[::1]:8443",
+            # http is allowed where the request never leaves the machine.
+            "http://localhost",
+            "http://localhost:8080/",
+            "http://127.0.0.1",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8000",
+        ],
+    )
+    def test_accepts_https_and_loopback_http(self, url):
+        assert validate_base_url(url) == url.rstrip("/")
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            # Anywhere else, http puts the key on the wire: these are the network.
+            ("http://example.com", "cleartext"),
+            ("http://api.hydradb.com", "cleartext"),
+            ("http://0.0.0.0:8000", "cleartext"),
+            ("http://10.1.2.3", "cleartext"),
+            ("http://[2001:db8::1]", "cleartext"),
+            ("http://user:pw@example.com", "user:pass@"),
+            ("https://user@api.hydradb.com", "user:pass@"),
+            ("https://api.hydradb.com?x=1", "query string"),
+            ("https://api.hydradb.com#frag", "fragment"),
+            ("api.hydradb.com", "scheme and host"),
+            ("ftp://api.hydradb.com", "scheme"),
+            ("https://", "scheme and host"),
+            ("https://[::1", "not a URL"),
+            ("", "empty"),
+            ("   ", "empty"),
+            ("https://api.hydradb.com/ foo", "whitespace"),
+        ],
+    )
+    def test_rejects(self, url, expected, capsys):
+        with pytest.raises(typer.Exit) as exc:
+            validate_base_url(url)
+        assert exc.value.exit_code == 1
+        # Rich wraps at the captured width; collapse whitespace so a phrase survives.
+        assert expected in " ".join(capsys.readouterr().err.split())
+
+    def test_it_names_the_source_and_the_fix(self, capsys):
+        with pytest.raises(typer.Exit):
+            validate_base_url("http://example.com", source="the environment variable HYDRADB_BASE_URL")
+        err = " ".join(capsys.readouterr().err.split())
+        assert "HYDRADB_BASE_URL" in err
+        assert "https://" in err and f"{ENV_ALLOW_INSECURE_HTTP}=1" in err
+
+    def test_a_non_string_value_is_rejected_not_a_traceback(self, capsys):
+        """A hand-edited file can hold a number where a URL belongs."""
+        with pytest.raises(typer.Exit):
+            validate_base_url(1234, source="the config file")  # type: ignore[arg-type]
+        assert "not text" in capsys.readouterr().err
+
+
+class TestBaseUrlSourceIsNamed:
+    """Which setting to fix depends on where the value came from, so the error says."""
+
+    def test_the_env_var_is_validated(self, clean_config, monkeypatch, capsys):
+        monkeypatch.setenv(ENV_BASE_URL, "http://api.example.com")
+        with pytest.raises(typer.Exit):
+            get_base_url()
+        assert ENV_BASE_URL in capsys.readouterr().err
+
+    def test_the_alias_that_supplied_the_value_is_named(self, clean_config, monkeypatch, capsys):
+        """The user must unset the variable they set, not the canonical spelling."""
+        monkeypatch.setenv("HYDRADB_API_URL", "http://api.example.com")
+        with pytest.raises(typer.Exit):
+            get_base_url()
+        assert "HYDRADB_API_URL" in capsys.readouterr().err
+
+    def test_the_config_file_is_validated_and_named(self, clean_config, capsys):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text(json.dumps({"base_url": "http://api.example.com"}))
+        with pytest.raises(typer.Exit):
+            get_base_url()
+        # Rich wraps the long path mid-token at the captured width; compare without whitespace.
+        err = "".join(capsys.readouterr().err.split())
+        assert "config.json" in err
+        assert "HYDRADB_ALLOW_INSECURE_HTTP=1" in err
+
+    def test_save_config_refuses_an_insecure_url_and_keeps_the_file(self, clean_config, capsys):
+        """One write path, so a caller cannot store what every command would refuse."""
+        save_config(api_key="sk-keep")
+        before = clean_config.read_bytes()
+        with pytest.raises(typer.Exit):
+            save_config(base_url="http://api.example.com")
+        assert "http://api.example.com" in capsys.readouterr().err
+        assert clean_config.read_bytes() == before
+        assert get_api_key() == "sk-keep"
+
+    def test_save_config_rejects_the_empty_value_the_flag_allows_through(self, clean_config, capsys):
+        save_config(api_key="sk-keep")
+        with pytest.raises(typer.Exit):
+            save_config(base_url="")
+        assert "is empty" in capsys.readouterr().err
+        assert get_api_key() == "sk-keep"
+
+    def test_the_env_var_beats_the_file_before_either_is_checked(self, clean_config, monkeypatch, capsys):
+        """A readable https file must not be consulted when the env var is bad: the
+        variable is what every request would actually use."""
+        save_config(base_url="https://api.example.com")
+        monkeypatch.setenv(ENV_BASE_URL, "http://api.example.com")
+        with pytest.raises(typer.Exit):
+            get_base_url()
+        assert ENV_BASE_URL in capsys.readouterr().err
+
+
+class TestInsecureHttpEscapeHatch:
+    """HYDRADB_ALLOW_INSECURE_HTTP=1 is the way to a non-loopback http host, and it is loud.
+
+    It is an environment variable only: a decision about the host in front of you
+    now, not a setting to leave on disk for every later command to inherit.
+    """
+
+    @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
+    def test_truthy_values_enable_it(self, monkeypatch, value):
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, value)
+        assert validate_base_url("http://internal.example.com") == "http://internal.example.com"
+
+    @pytest.mark.parametrize("value", ["0", "false", "no", "off", "", "maybe"])
+    def test_other_values_do_not(self, monkeypatch, value):
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, value)
+        with pytest.raises(typer.Exit):
+            validate_base_url("http://internal.example.com")
+
+    def test_it_warns_once_per_process(self, clean_config, monkeypatch, capsys):
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, "1")
+        save_config(base_url="http://internal.example.com:8080/")
+        assert "cleartext" in capsys.readouterr().err
+
+        get_base_url()
+        get_base_url()
+        assert capsys.readouterr().err == ""
+
+        # A new process starts over, so the override is never silently inherited.
+        hydradb_cli.config._warned_insecure_http = False
+        get_base_url()
+        assert "cleartext" in capsys.readouterr().err
+
+    def test_it_is_never_written_to_the_config_file(self, clean_config, monkeypatch, capsys):
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, "1")
+        save_config(api_key="sk-1", base_url="http://internal.example.com")
+        assert set(json.loads(clean_config.read_text())) == {"api_key", "base_url"}
+        capsys.readouterr()
+
+    def test_loopback_http_needs_no_hatch_and_warns_about_nothing(self, clean_config, monkeypatch, capsys):
+        save_config(base_url="http://localhost:8080")
+        assert get_base_url() == "http://localhost:8080"
+        assert capsys.readouterr().err == ""
+
+    def test_full_config_flags_only_the_escaped_override(self, clean_config, monkeypatch, capsys):
+        assert get_full_config()["base_url_insecure"] is False  # the https default
+
+        monkeypatch.setenv(ENV_BASE_URL, "http://localhost:8080")
+        assert get_full_config()["base_url_insecure"] is False  # loopback stays on the machine
+
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, "1")
+        monkeypatch.setenv(ENV_BASE_URL, "http://internal.example.com")
+        assert get_full_config()["base_url_insecure"] is True
+        capsys.readouterr()
 
 
 class TestMaskApiKey:
