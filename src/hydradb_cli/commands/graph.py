@@ -292,10 +292,21 @@ def load(
 
     if not file.exists():
         print_error(f"File not found: {file}")
+    if not file.is_file():
+        # A directory would otherwise fail on read with a message about the
+        # directory, not about what the caller asked for.
+        print_error(f"Not a regular file: {file}")
     try:
-        rows = json.loads(file.read_text())
+        # UTF-8 explicitly: the file holds JSON, and the locale encoding on a
+        # non-UTF-8 machine would turn a valid file into a decode error (or,
+        # worse, decode it to the wrong characters).
+        rows = json.loads(file.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         print_error(f"{file} is not valid JSON: {e}")
+    except UnicodeDecodeError as e:
+        print_error(f"{file} is not UTF-8 text: {e}. Nothing was loaded.")
+    except OSError as e:
+        print_error(f"Could not read {file}: {e.strerror or e}. Nothing was loaded.")
     if not isinstance(rows, list):
         print_error(f"{file} must contain a JSON array of row objects.")
     if not rows:
