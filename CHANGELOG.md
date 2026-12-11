@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`database list` names the workspace.** The list comes from the workspace of your API key. The dashboard can be on another workspace of the same account, so the two lists could differ and nothing said why. The title now reads `Found 4 database(s) in workspace <name>` (the workspace id when the API sends no name), and an empty list says `No databases found in workspace <name>.` The `-o json` output carries the API's `workspace` object (`id`, `name`). With an API that does not send it, the output is as before. The title also moved onto the panel, so it no longer wraps to the width of the table.
+
 ### Fixed
 
 - **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.

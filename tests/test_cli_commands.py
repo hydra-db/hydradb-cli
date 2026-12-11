@@ -1721,6 +1721,36 @@ class TestDatabase:
         assert "Database ID" in result.output
         assert "a" in result.output and "b" in result.output
 
+    def test_list_names_the_workspace(self):
+        """The dashboard can show another workspace than the key's; the list says which one it shows."""
+        _auth()
+        ws = {"id": "6ivtslfvdv", "name": "Sukanta's [b]workspace[/b]"}
+        w = _wrapper(**{"databases.list": {"databases": ["a", "b"], "workspace": ws}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "list"])
+        assert result.exit_code == 0
+        assert "Found 2 database(s) in workspace Sukanta's [b]workspace[/b]" in result.output
+
+        with _patch_wrapper(_wrapper(**{"databases.list": {"databases": [], "workspace": ws}})):
+            result = runner.invoke(app, ["database", "list"])
+        assert "No databases found in workspace Sukanta's [b]workspace[/b]." in result.output
+
+        with _patch_wrapper(_wrapper(**{"databases.list": {"databases": ["a"], "workspace": {"id": "6ivtslfvdv"}}})):
+            result = runner.invoke(app, ["database", "list"])
+        assert "Found 1 database(s) in workspace 6ivtslfvdv" in result.output
+
+        with _patch_wrapper(_wrapper(**{"databases.list": {"databases": ["a"], "workspace": ws}})):
+            result = runner.invoke(app, ["--output", "json", "database", "list"])
+        assert json.loads(result.output)["workspace"] == ws
+
+    def test_list_without_workspace_keeps_the_old_title(self):
+        """An older API sends no workspace; the list looks as before."""
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.list": {"databases": ["a", "b"]}})):
+            result = runner.invoke(app, ["database", "list"])
+        assert "Found 2 database(s)" in result.output
+        assert "in workspace" not in result.output
+
     def test_collections(self):
         _auth()
         w = _wrapper(**{"databases.collections": {"collections": ["c1", "c2"]}})

@@ -1526,9 +1526,21 @@ def do_database_list() -> None:
 
     def fmt(r: dict):
         ids = r.get("databases") or r.get("tenant_ids") or []
+        # The API names the key's workspace. The dashboard can be on another
+        # workspace of the same user, so say which one this list is from.
+        ws = r.get("workspace") or {}
+        ws_label = ws.get("name") or ws.get("id")
+        where = f" in workspace {escape(ws_label)}" if ws_label else ""
         if not ids:
-            return "[dim]No databases found.[/dim]"
-        return make_table("Database ID", rows=[[i] for i in ids], title=f"Found {len(ids)} database(s)")
+            return f"[dim]No databases found{where}.[/dim]"
+        # Title goes on the panel, not the table: a Table title wraps to the
+        # table's own width (see do_database_collections).
+        return Panel(
+            make_table("Database ID", rows=[[i] for i in ids]),
+            title=f"[bold cyan]Found {len(ids)} database(s){where}[/bold cyan]",
+            border_style="cyan",
+            padding=(0, 1),
+        )
 
     print_result(result, fmt)
 
