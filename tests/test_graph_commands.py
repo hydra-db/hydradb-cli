@@ -11,13 +11,14 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
 import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
-from hydradb_cli.hydra import HydraDBClientError
+from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.main import app
 
 runner = CliRunner()

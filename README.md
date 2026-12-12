@@ -205,7 +205,8 @@ hydradb login --database YOUR_DATABASE
 # Non-interactive
 hydradb login --api-key YOUR_API_KEY --database YOUR_DATABASE
 
-# Optionally set a collection and a custom API base URL
+# Optionally set a collection and a custom API base URL (https only; use
+# HYDRADB_ALLOW_INSECURE_HTTP=1 for a plain-http host)
 hydradb login --api-key YOUR_API_KEY --database YOUR_DATABASE \
               --collection YOUR_COLLECTION \
               --base-url https://custom.api.endpoint
@@ -260,7 +261,7 @@ hydradb config show
 hydradb config set <key> <value>
 ```
 
-Valid keys: `api_key`, `database`, `collection`, `base_url` (the old `tenant_id` / `sub_tenant_id` keys still work as deprecated aliases).
+Valid keys: `api_key`, `database`, `collection`, `base_url` (the old `tenant_id` / `sub_tenant_id` keys still work as deprecated aliases). A `base_url` must be `https://`, or `http://` on a loopback host; `doctor`, `config show` and `whoami` flag a value that is only in force because `HYDRADB_ALLOW_INSECURE_HTTP=1` is set.
 
 ---
 
@@ -739,8 +740,8 @@ View and update CLI configuration values without editing the config file manuall
 
 | Command | What it does |
 |---------|--------------|
-| `config show` | Displays all current settings (API key is masked). |
-| `config set <key> <value>` | Sets a single configuration value. Valid keys: `api_key`, `database`, `collection`, `base_url` (the old `tenant_id` / `sub_tenant_id` keys still work as deprecated aliases). |
+| `config show` | Displays all current settings (API key is masked). Flags a `base_url` that is the plain-http override. |
+| `config set <key> <value>` | Sets a single configuration value. Valid keys: `api_key`, `database`, `collection`, `base_url` (the old `tenant_id` / `sub_tenant_id` keys still work as deprecated aliases). `base_url` must be `https://`, or `http://` on a loopback host. |
 
 ```bash
 hydradb config show
@@ -757,7 +758,8 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_API_KEY` | API key (overrides config file) | `HYDRA_DB_API_KEY` |
 | `HYDRADB_DATABASE` | Default database (overrides config file) | `HYDRA_DB_TENANT_ID` |
 | `HYDRADB_COLLECTION` | Default collection (overrides config file) | `HYDRA_DB_SUB_TENANT_ID` |
-| `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`) | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
+| `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`). Must be `https://`; `http://` is accepted only for a loopback host | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
+| `HYDRADB_ALLOW_INSECURE_HTTP` | `1` allows an `http://` base URL on a non-loopback host, with a warning on stderr | — |
 | `HYDRADB_OUTPUT` | Default output format — `human` or `json` | — |
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |
 | `HYDRADB_TIMEOUT_SECONDS` | How long one request waits for the API before the command fails (default `60`) | none |
@@ -769,6 +771,18 @@ hydradb config set base_url https://api.hydradb.com
 `HYDRADB_COLLECTION`: a context collection names a memory/knowledge partition
 and means nothing to a graph, so inheriting it would silently point Cypher at a
 collection you never chose — which reads an empty graph rather than failing.
+
+The base URL is where your API key is sent, in an `Authorization` header on
+every request, so it is validated wherever it is set: `login --base-url`,
+`config set base_url`, `HYDRADB_BASE_URL` (and its deprecated aliases), and the
+`base_url` key in the config file. `https://` is required. `http://` is allowed
+for a loopback host (`localhost`, `127.0.0.0/8`, `::1`), where the request never
+leaves the machine, and for any other host only when
+`HYDRADB_ALLOW_INSECURE_HTTP=1` is exported for that run — it is deliberately
+not a config-file setting, and it warns once per process on stderr.
+A value with a `user:pass@` part is rejected, as is any `?` or `#` anywhere —
+even with an empty query or fragment — or a non-numeric or out-of-range port,
+and a trailing `/` is stripped. A rejected value is never printed back.
 
 The canonical `HYDRADB_*` name wins when both it and its deprecated alias are
 set. The CLI aliases only its own historical `HYDRA_DB_*` prefix — it does not

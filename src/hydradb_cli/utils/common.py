@@ -9,6 +9,7 @@ import httpx
 from hydradb_cli import __version__, telemetry
 from hydradb_cli.config import (
     DEFAULT_TIMEOUT_SECONDS,
+    ENV_ALLOW_INSECURE_HTTP,
     ENV_TIMEOUT_SECONDS,
     get_api_key,
     get_base_url,
@@ -20,10 +21,31 @@ from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.output import print_error, warn_deprecated
 
 
+def base_url_label(cfg: dict) -> str:
+    """The resolved base URL as ``doctor``, ``config show`` and ``whoami`` show it.
+
+    An escaped http override is called out: the API key travels to that host in
+    cleartext, and a bare ``http://internal`` row looks like any other setting
+    rather than the one the user has to know about.
+    """
+    url = cfg["base_url"]
+    if not cfg.get("base_url_insecure"):
+        return url
+    return f"{url} [yellow](insecure http — {ENV_ALLOW_INSECURE_HTTP} is set)[/yellow]"
+
+
 def mask_api_key(key: str) -> str:
-    """Mask an API key for display, showing only prefix and suffix."""
-    if len(key) > 12:
+    """Mask an API key for display, showing only prefix and suffix.
+
+    The visible part is a fixed few characters at each end, chosen so that no
+    key ever shows most of itself: a short key is hidden completely rather than
+    half-revealed, because the point of the mask is that the value cannot be
+    reconstructed from what is printed.
+    """
+    if len(key) >= 24:
         return f"{key[:8]}...{key[-4:]}"
+    if len(key) >= 16:
+        return f"{key[:4]}...{key[-4:]}"
     return "***"
 
 

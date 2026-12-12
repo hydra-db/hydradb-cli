@@ -19,7 +19,13 @@ from rich.panel import Panel
 from hydradb_cli.commands import _impl
 from hydradb_cli.config import get_full_config
 from hydradb_cli.output import console, make_kv_table, print_error, print_json, spinner
-from hydradb_cli.utils.common import mask_api_key, read_stdin_safe, read_stdin_to_eof, resolve_scope_flags
+from hydradb_cli.utils.common import (
+    base_url_label,
+    mask_api_key,
+    read_stdin_safe,
+    read_stdin_to_eof,
+    resolve_scope_flags,
+)
 
 database_app = typer.Typer(help="Manage [bold]databases[/bold] (create, delete, list, collections, stats, readiness).")
 
@@ -440,7 +446,7 @@ def doctor() -> None:
     )
     if cfg.get("sub_tenant_id"):
         pairs.append(("Collection", cfg["sub_tenant_id"]))
-    pairs.append(("Base URL", cfg["base_url"]))
+    pairs.append(("Base URL", base_url_label(cfg)))
     if reachable is True:
         pairs.append(("Reachable", "[green]yes[/green]"))
     elif reachable is False:
