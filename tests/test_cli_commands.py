@@ -149,6 +149,20 @@ class TestQuery:
         assert "Pricing" in result.output
         assert w.context.query.call_args.kwargs["kind"] == "knowledge"
 
+    def test_query_prints_bracketed_title_and_preview_literally(self):
+        """A chunk title or preview that looks like Rich markup stays visible."""
+        _auth()
+        title = "notes[draft]"
+        body = "see [red]not markup[/red]"
+        w = _wrapper(
+            **{"context.query": {"chunks": [{"chunk_content": body, "source_title": title, "relevancy_score": 0.5}]}}
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["query", "q", "--kind", "knowledge"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert title in result.output
+        assert body in result.output
+
     def test_query_json_shape(self):
         _auth()
         w = _wrapper(**{"context.query": {"chunks": []}})
@@ -221,6 +235,41 @@ class TestIngest:
         assert "src_1" in result.output
         assert "unknown" not in result.output
         assert w.context.ingest.call_args.kwargs["kind"] == "memory"
+
+    def test_ingest_memory_prints_bracketed_preview_and_id_literally(self):
+        _auth()
+        text = "see [red]not markup[/red]"
+        w = _wrapper(
+            **{
+                "context.ingest": {
+                    "success_count": 1,
+                    "failed_count": 0,
+                    "results": [{"id": "notes[draft]", "status": "ok"}],
+                }
+            }
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["ingest", "--text", text], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert text in result.output
+        assert "notes[draft]" in result.output
+        assert "notes\\[draft]" not in result.output
+
+    def test_ingest_memory_json_keeps_bracketed_id(self):
+        _auth()
+        w = _wrapper(
+            **{
+                "context.ingest": {
+                    "success_count": 1,
+                    "failed_count": 0,
+                    "results": [{"id": "notes[draft]", "status": "ok"}],
+                }
+            }
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["--output", "json", "ingest", "--text", "see [red]x[/red]"])
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["results"][0]["id"] == "notes[draft]"
 
     def test_ingest_memory_json(self):
         _auth()
@@ -1351,6 +1400,27 @@ class TestListInspectDeleteRelationsVerify:
         assert result.exit_code == 0
         assert any(f"/// Relations: {source_id}" in line for line in _lines(result))
 
+    def test_relations_title_prints_bracketed_source_id_literally(self):
+        _auth()
+        source_id = "notes[draft]"
+        w = _wrapper(
+            **{
+                "context.relations": {
+                    "relations": [
+                        {
+                            "source": {"name": "a"},
+                            "target": {"name": "b"},
+                            "relations": [{"canonical_predicate": "x"}],
+                        }
+                    ]
+                }
+            }
+        )
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["relations", source_id], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert any(f"/// Relations: {source_id}" in line for line in _lines(result))
+
     def test_subgraph(self):
         _auth()
         w = _wrapper(
@@ -1741,6 +1811,15 @@ class TestDatabase:
         with _patch_wrapper(w):
             result = runner.invoke(app, ["database", "collections", db], env=_WIDE)
         assert result.exit_code == 0
+        assert any(f"/// Collections: {db}" in line for line in _lines(result))
+
+    def test_collections_title_prints_bracketed_database_literally(self):
+        _auth()
+        db = "notes[draft]"
+        w = _wrapper(**{"databases.collections": {"collections": ["c1"]}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["database", "collections", db], env=_WIDE)
+        assert result.exit_code == 0, result.output
         assert any(f"/// Collections: {db}" in line for line in _lines(result))
 
     def test_readiness(self):
