@@ -7,6 +7,7 @@ import typer
 from rich.markup import escape
 from rich.panel import Panel
 
+from hydradb_cli import telemetry
 from hydradb_cli.config import (
     clear_config,
     database_env_vars,
@@ -62,37 +63,53 @@ def login(
         base_url = validate_base_url(base_url, source="--base-url")
 
     validation_warning: str | None = None
+    # How the key was checked, for telemetry: skipped (no --database), valid,
+    # forbidden, http_error or unreachable. Never the key or the database.
+    validation = "skipped"
+    # A new key may belong to another workspace; the validation answer names it again.
+    telemetry.forget_account()
 
     if tid:
         wrapper = build_wrapper(api_key=api_key, base_url=base_url, database=tid)
         with spinner("Validating credentials..."):
             try:
                 wrapper.databases.readiness(database=tid)
+                validation = "valid"
             except HydraDBClientError as e:
                 if e.status_code == 401:
-                    print_error("Invalid API key. Authentication failed.", request_id=e.request_id)
+                    print_error(
+                        "Invalid API key. Authentication failed.",
+                        request_id=e.request_id,
+                        error_class="api_error",
+                        http_status=401,
+                    )
                 elif e.status_code == 403:
+                    validation = "forbidden"
                     validation_warning = (
                         "API key was rejected by the server (HTTP 403). "
                         "It may be invalid or lack permission for this database. "
                         "Credentials saved — verify with 'hydradb database monitor'."
                     )
                 elif e.status_code != 0:
+                    validation = "http_error"
                     validation_warning = (
                         f"Could not validate against database '{tid}' "
                         f"(HTTP {e.status_code}). Credentials saved — verify with 'hydradb doctor'."
                     )
                 else:
+                    validation = "unreachable"
                     validation_warning = (
                         "Could not reach the API to validate credentials. "
                         "Credentials saved — verify with 'hydradb doctor'."
                     )
             except Exception:
+                validation = "unreachable"
                 validation_warning = (
                     "Could not reach the API to validate credentials. Credentials saved — verify with 'hydradb doctor'."
                 )
 
     save_config(api_key=api_key, database=tid, collection=stid, base_url=base_url)
+    telemetry.capture("cli_logged_in", {"validation": validation})
 
     # An env var beats the config file, so the database saved above is not the
     # one commands will use. Say so, or `ingest` writes to the other database.
@@ -145,6 +162,7 @@ def login(
 def logout() -> None:
     """Remove stored credentials."""
     clear_config()
+    telemetry.forget_account()
     print_result(
         {"success": True, "message": "Logged out. Credentials removed."},
         lambda r: "[green]✓[/green] Logged out. Credentials removed from ~/.hydradb/config.json",

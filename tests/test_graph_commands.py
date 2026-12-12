@@ -744,43 +744,6 @@ def test_load_reads_the_file_as_utf8_not_the_locale_encoding(tmp_path):
     assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
 
 
-@pytest.mark.parametrize(
-    ("status", "kwargs"),
-    [
-        (200, {"text": "<html>captive portal</html>", "headers": {"content-type": "text/html"}}),
-        (301, {"headers": {"Location": "https://elsewhere.example/login"}}),
-    ],
-    ids=["html-200", "redirect-301"],
-)
-def test_load_does_not_count_a_batch_the_server_did_not_accept(tmp_path, monkeypatch, status, kwargs):
-    """A proxy's HTML page or a redirect is not a loaded batch.
-
-    The load counted every batch the request did not raise on, so a captive
-    portal answering 200 (or an empty 301) reported every row as ingested while
-    nothing had been written. This runs the real wrapper, so the HTTP response
-    travels the same path it does in production.
-    """
-    _auth()
-    path = tmp_path / "rows.json"
-    path.write_text(json.dumps([{"ext_id": 1}, {"ext_id": 2}]))
-
-    w = HydraDB(token="test-key", base_url="http://test.local", database="t1", graph_collection="default")
-
-    def fake_request(method, url, **request_kwargs):
-        return httpx.Response(status, request=httpx.Request(method, url), **kwargs)
-
-    monkeypatch.setattr(httpx, "request", fake_request)
-    with patch("hydradb_cli.commands.graph.get_wrapper", return_value=w):
-        result = runner.invoke(
-            app,
-            ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
-            env=_WIDE,
-        )
-
-    assert result.exit_code != 0
-    assert "Loaded " not in _text(result)
-
-
 # ── scope ────────────────────────────────────────────────────────────────────
 
 

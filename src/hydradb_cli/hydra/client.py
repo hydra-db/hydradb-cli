@@ -287,6 +287,7 @@ class _Databases(_Resource):
             raise HydraDBClientError(0, "collection is required")
         url = f"{self._w._base_url.rstrip('/')}/databases/collections"
         headers = {
+            **self._w._headers,
             "Authorization": f"Bearer {self._w._token}",
             "Content-Type": "application/json",
             "API-Version": "2",
@@ -301,6 +302,7 @@ class _Databases(_Resource):
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._w._on_response(response)
 
         return _unwrap_payload(_read_body(response)) or {}
 
@@ -699,6 +701,7 @@ class _Graph(_Resource):
     def _request(self, method: str, path: str, *, json_body: Any = None, params: dict | None = None) -> Any:
         url = f"{self._w._base_url.rstrip('/')}{path}"
         headers = {
+            **self._w._headers,
             "Authorization": f"Bearer {self._w._token}",
             "Content-Type": "application/json",
             # CONTRACT §2 rule 6. The SDK sends this on every call; a hand-rolled
@@ -717,6 +720,7 @@ class _Graph(_Resource):
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._w._on_response(response)
 
         return _unwrap_payload(_read_body(response))
 
@@ -1099,8 +1103,25 @@ class HydraDB:
         collection: str | None = None,
         graph_collection: str | None = None,
         timeout: float = 60.0,
+        headers: dict[str, str] | None = None,
+        on_response: Callable[[httpx.Response], None] | None = None,
     ):
-        self._sdk = _SdkHydraDB(token=token, base_url=base_url, timeout=timeout)
+        # ``headers`` ride on every request, the SDK's and the hand-rolled ones.
+        # They never replace ``Authorization`` or ``API-Version``, and the SDK
+        # still sends its ``X-Fern-*`` headers. ``on_response`` sees every
+        # response before its body is read.
+        self._headers = dict(headers or {})
+        self._on_response = on_response or (lambda _response: None)
+        self._sdk = _SdkHydraDB(
+            token=token,
+            base_url=base_url,
+            timeout=timeout,
+            headers=self._headers,
+            # The client the SDK builds by default, plus the response hook.
+            httpx_client=httpx.Client(
+                timeout=timeout, follow_redirects=True, event_hooks={"response": [self._on_response]}
+            ),
+        )
         self.default_database = database
         self.default_collection = collection
         # A graph collection is a different namespace from a context collection:
@@ -1132,6 +1153,7 @@ class HydraDB:
         it apart from an SDK call and ``handle_api_error`` works unchanged.
         """
         headers = {
+            **self._headers,
             "Authorization": f"Bearer {self._token}",
             # CONTRACT §2 rule 6 — omitting this would silently get v1 behaviour.
             "API-Version": "2",
@@ -1145,6 +1167,7 @@ class HydraDB:
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._on_response(response)
 
         return _unwrap_payload(_read_body(response))
 
@@ -1157,6 +1180,7 @@ class HydraDB:
         request id in ``meta``; callers unwrap with :func:`_unwrap_payload`.
         """
         headers = {
+            **self._headers,
             "Authorization": f"Bearer {self._token}",
             "API-Version": "2",
         }
@@ -1169,6 +1193,7 @@ class HydraDB:
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._on_response(response)
 
         return _read_body(response)
 

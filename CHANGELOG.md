@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
+
+## 0.2.5 - 2026-12-10
+
+### Added
+
+- **Opt-out usage telemetry for actions the API never sees (ENG-6009).** Release builds send `cli_installed` on the first run, `cli_logged_in` after `login`, and `cli_command_failed` with the command name and an error class, never the message. Events carry a random install id, the CLI and Python versions, the OS and, when the API names it, the workspace id; never arguments, content, API keys or emails. The first run prints a notice to stderr. Turn it off with `hydradb telemetry disable`, `HYDRADB_TELEMETRY=0` or `DO_NOT_TRACK=1`. Source installs send nothing.
+- **Every API request sends `X-HydraDB-Client: hydradb-cli/<version>` (ENG-6009),** so the API can count requests by client. The SDK's own headers are unchanged.
+
+## 0.2.4 - 2026-12-10
+
 ### Changed
 
 - **A base URL must now be `https://` before the API key is sent to it (security).** `login --base-url`, `config set base_url`, `HYDRADB_BASE_URL` and its aliases `HYDRA_DB_BASE_URL`/`HYDRADB_API_URL`, and the `base_url` key in the config file were all used exactly as given, so a plain `http://` value — or one httpx would misread — put the bearer token on the wire in cleartext. Every source is now validated: `https://` is required, `http://` is accepted for a loopback host (`localhost`, `127.0.0.0/8`, `::1`), where the request never leaves the machine, and for any other host only with `HYDRADB_ALLOW_INSECURE_HTTP=1`, which warns once per process on stderr and is deliberately not a config-file setting. A URL with a `user:pass@` part is refused, as is any `?` or `#` anywhere — even with an empty query or fragment — or a non-numeric or out-of-range port, and a trailing `/` is stripped. Each error names the variable, file or flag that supplied the value and says what to change, and never prints the rejected URL, its userinfo or any URL-parser exception text, so a credential carried in the value cannot reach stderr or a CI log. `doctor`, `config show` and `whoami` flag a base URL that is in force only because of the override, with a `base_url_insecure` key in their `-o json` output. A config file already holding an `http://` URL now fails with that error until it is changed or the override is exported — refusing it is the point.
@@ -18,8 +31,6 @@
 - **The config file is read as UTF-8 rather than the machine's locale encoding.** The CLI writes it as UTF-8, so on a machine whose locale is cp1252 (Windows by default) a non-ASCII database or collection name came back as mojibake, and a file that is not UTF-8 at all was accepted instead of reported as unreadable.
 
 - **The curl installer stops when it runs as root.** A Dockerfile or CI job that runs `curl -fsSL https://cli.hydradb.com/install | bash` as root must now set `HYDRADB_CLI_ALLOW_ROOT=1` for `bash`: `curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_ALLOW_ROOT=1 bash`, or `ENV HYDRADB_CLI_ALLOW_ROOT=1` in a Dockerfile. Without it, the installer stops before it writes anything. Run the installer as your user, not with `sudo`.
-
-### Fixed
 
 - **Installing the CLI no longer downgrades or blocks your `hydradb-sdk` (OSS-169).** The CLI pinned one SDK version exactly (`==2.1.7`; 0.2.0 pinned `==2.1.2`). In an environment that already had a newer SDK, pip replaced it with the old one, and uv refused the install. The CLI now accepts `hydradb-sdk>=2.1.7,<3`. It works on 2.1.8: the wrapper still sends `app_knowledge` (2.1.8 has no keyword for it), sends the same credentials body to `connectors rotate-credentials` (2.1.8 renamed the keyword), and reads a 2xx answer that 2.1.8's stricter response models reject as plain JSON. CI also runs the tests on the floor, 2.1.7.
 - `hydradb doctor` exits with code 1 when the reachability check fails, for example a bad API key or a missing database. Before, it printed "Reachable: no" and exited 0, so scripts read a broken setup as healthy (OSS-203).
