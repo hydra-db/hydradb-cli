@@ -777,8 +777,9 @@ for a loopback host (`localhost`, `127.0.0.0/8`, `::1`), where the request never
 leaves the machine, and for any other host only when
 `HYDRADB_ALLOW_INSECURE_HTTP=1` is exported for that run — it is deliberately
 not a config-file setting, and it warns once per process on stderr.
-A value with a `user:pass@` part, a query string or a fragment is rejected, and
-a trailing `/` is stripped.
+A value with a `user:pass@` part is rejected, as is any `?` or `#` anywhere —
+even with an empty query or fragment — or a non-numeric or out-of-range port,
+and a trailing `/` is stripped. A rejected value is never printed back.
 
 The canonical `HYDRADB_*` name wins when both it and its deprecated alias are
 set. The CLI aliases only its own historical `HYDRA_DB_*` prefix — it does not

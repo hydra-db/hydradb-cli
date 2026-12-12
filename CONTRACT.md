@@ -132,9 +132,11 @@ replacement. The canonical name wins if both are set.
 validated before it is stored or used. `https://` is required. `http://` is allowed only for a
 loopback host (`localhost`, `127.0.0.0/8`, `::1`), where the request never leaves the machine; on
 any other host it is refused unless `HYDRADB_ALLOW_INSECURE_HTTP` is truthy for that process, and
-each process that uses the override prints one stderr warning. A value with a `user:pass@` part, a
-query string or a fragment is refused. A trailing `/` is stripped. The error MUST name the source
-(the variable, the file, or the flag) and the exact fix, and MUST NOT echo the API key. The override
+each process that uses the override prints one stderr warning. A value with a `user:pass@` part is
+refused, as is any `?` or `#` anywhere in the value — even with an empty query or fragment — and a
+non-numeric or out-of-range port. A trailing `/` is stripped. The error MUST name the source (the
+variable, the file, or the flag) and the exact fix, and MUST NOT contain the value itself: neither
+the URL nor its userinfo nor any URL-parser exception text, which can quote the netloc. The override
 is read from the environment only and is never written to the config file. `doctor`, `config show`
 and `whoami` MUST flag a resolved base URL that is in force only because of the override.
 
