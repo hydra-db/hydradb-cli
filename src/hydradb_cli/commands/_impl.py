@@ -127,14 +127,14 @@ def _format_query_result(r: dict):
         score = chunk.get("relevancy_score")
         score_str = f" • {score:.0%}" if score is not None else ""
         title_text = chunk.get("source_title", "")
-        title_str = f" — {title_text}" if title_text else ""
+        title_str = f" — {escape(str(title_text))}" if title_text else ""
 
         content = chunk.get("chunk_content", "") or ""
         preview = content[:300] + "..." if len(content) > 300 else content
 
         panels.append(
             Panel(
-                preview,
+                escape(preview),
                 title=f"[bold]{i}[/bold]{score_str}{title_str}",
                 title_align="left",
                 border_style="cyan",
@@ -1157,13 +1157,13 @@ def do_inspect(
 
 
 def _ids_text(ids) -> str:
-    """Ids joined for an error message: escaped for Rich markup in human mode only.
+    """Join ids as plain text for an error message.
 
-    JSON errors are read by scripts, so an id like ``notes[draft]`` must reach
-    them unchanged; in human mode the brackets must not be parsed as markup.
+    ``print_error`` is the output boundary: it escapes the whole message for
+    Rich in human mode and writes it unchanged in JSON. Escaping the ids here
+    as well prints ``notes\\[draft]`` on stderr.
     """
-    joined = ", ".join(ids)
-    return joined if get_output_format() == "json" else escape(joined)
+    return ", ".join(ids)
 
 
 def _kind_holding(wrapper: HydraDB, ids: list[str], database: str, collection: str | None) -> str:
@@ -1330,7 +1330,7 @@ def do_relations(
     def fmt(r: dict):
         relations_list = r.get("relations") or []
         if not relations_list:
-            return f"[dim]No graph relations found for source '{source_id}'.[/dim]"
+            return f"[dim]No graph relations found for source '{escape(source_id)}'.[/dim]"
         rows = []
         for rel in relations_list:
             src = (rel.get("source") or {}).get("name", "?")
@@ -1346,7 +1346,7 @@ def do_relations(
         # subcommands and `inspect`.
         return Panel(
             make_table("Subject", "Predicate", "Object", rows=rows),
-            title=f"[bold cyan]/// Relations: {source_id}[/bold cyan]",
+            title=f"[bold cyan]/// Relations: {escape(source_id)}[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )
@@ -1567,13 +1567,13 @@ def do_database_collections(tenant_id: str | None = None) -> None:
     def fmt(r: dict):
         ids = r.get("collections") or r.get("sub_tenant_ids") or []
         if not ids:
-            return f"[dim]No collections found for database '{tid}'.[/dim]"
+            return f"[dim]No collections found for database '{escape(tid)}'.[/dim]"
         # Title goes on the panel, not the table: a Table title is wrapped to the
         # table's own width, which mangles longer database names. The sibling
         # `database` subcommands all use this panel shape.
         return Panel(
             make_table("Collection ID", rows=[[i] for i in ids]),
-            title=f"[bold cyan]/// Collections: {tid}[/bold cyan]",
+            title=f"[bold cyan]/// Collections: {escape(tid)}[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )
@@ -1590,7 +1590,7 @@ def do_database_stats(tenant_id: str | None = None) -> None:
         pairs = [(k, str(v)) for k, v in r.items() if k not in ("tenant_id", "database")]
         return Panel(
             make_kv_table(pairs),
-            title=f"[bold cyan]/// Database: {tid}[/bold cyan]",
+            title=f"[bold cyan]/// Database: {escape(tid)}[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )
@@ -1647,7 +1647,7 @@ def do_database_readiness(
         header = "[green]ready[/green]" if _ready(r) else "[yellow]not ready[/yellow]"
         return Panel(
             make_kv_table(pairs) if pairs else header,
-            title=f"[bold cyan]/// Readiness: {tid} — {header}[/bold cyan]",
+            title=f"[bold cyan]/// Readiness: {escape(tid)} — {header}[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )
@@ -1682,7 +1682,7 @@ def do_database_monitor(tenant_id: str | None = None) -> None:
         pairs.append(("ready_for_ingestion", str(ready)))
         return Panel(
             make_kv_table(pairs),
-            title=f"[bold cyan]/// Database: {tid}[/bold cyan]",
+            title=f"[bold cyan]/// Database: {escape(tid)}[/bold cyan]",
             border_style="cyan",
             padding=(0, 1),
         )
