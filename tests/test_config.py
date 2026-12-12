@@ -263,6 +263,106 @@ class TestBaseUrlValidation:
         assert "not text" in capsys.readouterr().err
 
 
+class _HandEditedValue:
+    """A non-string config value whose repr is itself the sensitive part."""
+
+    def __repr__(self) -> str:
+        return "SECRET"
+
+
+class TestBaseUrlPortAndOrigin:
+    """Values that parse cleanly but are still not an origin to append a path to."""
+
+    @pytest.mark.parametrize("url", ["https://api.hydradb.com:abc", "https://api.hydradb.com:99999"])
+    def test_an_unusable_port_is_rejected(self, url, capsys):
+        """urlsplit defers the port, so ':abc' and ':99999' parse and were saved."""
+        with pytest.raises(typer.Exit) as exc:
+            validate_base_url(url)
+        assert exc.value.exit_code == 1
+        assert "invalid port" in " ".join(capsys.readouterr().err.split())
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.hydradb.com?",
+            "https://api.hydradb.com#",
+            "https://api.hydradb.com/?",
+            "https://api.hydradb.com/#",
+        ],
+    )
+    def test_an_empty_query_or_fragment_is_still_rejected(self, url, capsys):
+        """Both parsed fields are empty here, so the check reads the raw string.
+
+        Accepted, `https://api.hydradb.com/?` is taken for a plain origin and the
+        client appends its API path after the '?', where the API reads it as part
+        of the query and the request silently goes nowhere.
+        """
+        with pytest.raises(typer.Exit):
+            validate_base_url(url)
+        assert "query string or fragment" in " ".join(capsys.readouterr().err.split())
+
+
+class TestBaseUrlErrorsNeverEchoTheValue:
+    """A rejected value is never printed back, in either output mode.
+
+    stderr is not private — ``-o json`` output and CI logs capture it — so an error
+    that quotes the value publishes whatever credential the value carried: in the
+    userinfo, in a netloc that fails NFKC normalization (where urlsplit's own
+    message quotes it), or in the path. Each message names the source and the fix
+    and says nothing about the value itself.
+    """
+
+    LEAKY = [
+        pytest.param("https://user:SECRET@api.hydradb.com", "user:pass@", id="userinfo"),
+        pytest.param(
+            "https://user:SECRET@api.hydradb.com＃x",
+            "Use the API's origin",
+            id="nfkc-fullwidth-hash",
+        ),
+        pytest.param("http://api.hydradb.com/SECRET", "HYDRADB_ALLOW_INSECURE_HTTP=1", id="http-cleartext"),
+        pytest.param("https://api.hydradb.com/SECRET foo", "Remove the whitespace", id="whitespace"),
+        pytest.param("https://api.hydradb.com/SECRET?", "bare origin", id="query"),
+        pytest.param("https://api.hydradb.com/SECRET#", "bare origin", id="fragment"),
+        pytest.param("https://api.hydradb.com/SECRET/?", "bare origin", id="empty-query"),
+        pytest.param("https://api.hydradb.com/SECRET/#", "bare origin", id="empty-fragment"),
+        pytest.param("ftp://api.hydradb.com/SECRET", "Use https:// instead of ftp://", id="scheme"),
+        pytest.param("https://api.hydradb.com:abc", "numeric port", id="port-not-a-number"),
+        pytest.param("https://api.hydradb.com:99999", "numeric port", id="port-out-of-range"),
+        pytest.param("https://[::1/SECRET", "Use the API's origin", id="unparseable"),
+        pytest.param("  SECRET  ", "Use the API's origin", id="relative-url"),
+        pytest.param(_HandEditedValue(), "Use the API's origin", id="not-text"),
+    ]
+
+    @pytest.mark.parametrize("output_format", ["human", "json"])
+    @pytest.mark.parametrize(("value", "fix"), LEAKY)
+    def test_it_names_the_source_and_the_fix_without_the_value(self, value, fix, output_format, capsys):
+        source = "the environment variable HYDRADB_BASE_URL"
+        hydradb_cli.output.set_output_format(output_format)
+        with pytest.raises(typer.Exit) as exc:
+            validate_base_url(value, source=source)  # type: ignore[arg-type]
+        assert exc.value.exit_code == 1
+        captured = capsys.readouterr()
+        # Rich wraps to the captured width; collapse whitespace so a phrase survives.
+        message = " ".join((captured.out + captured.err).split())
+        assert "SECRET" not in captured.out
+        assert "SECRET" not in captured.err
+        assert "HYDRADB_BASE_URL" in message
+        assert fix in message
+
+    @pytest.mark.parametrize("output_format", ["human", "json"])
+    def test_the_cleartext_warning_names_only_the_origin(self, monkeypatch, output_format, capsys):
+        """The escape-hatch warning is the one place an accepted URL is printed."""
+        monkeypatch.setenv(ENV_ALLOW_INSECURE_HTTP, "1")
+        hydradb_cli.output.set_output_format(output_format)
+        returned = validate_base_url("http://internal.example.com:8080/SECRET")
+        # The value still reaches the client intact; only the warning is cut down.
+        assert returned == "http://internal.example.com:8080/SECRET"
+        captured = capsys.readouterr()
+        assert "SECRET" not in captured.out
+        assert "SECRET" not in captured.err
+        assert "to http://internal.example.com:8080 go over" in captured.err
+
+
 class TestBaseUrlSourceIsNamed:
     """Which setting to fix depends on where the value came from, so the error says."""
 
@@ -295,7 +395,10 @@ class TestBaseUrlSourceIsNamed:
         before = clean_config.read_bytes()
         with pytest.raises(typer.Exit):
             save_config(base_url="http://api.example.com")
-        assert "http://api.example.com" in capsys.readouterr().err
+        # The reason, not the value: see TestBaseUrlErrorsNeverEchoTheValue.
+        err = " ".join(capsys.readouterr().err.split())
+        assert "cleartext" in err
+        assert "api.example.com" not in err
         assert clean_config.read_bytes() == before
         assert get_api_key() == "sk-keep"
 

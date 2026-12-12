@@ -2145,6 +2145,70 @@ class TestBaseUrlValidationAtTheCli:
         assert "insecure" not in _flat(runner.invoke(app, ["config", "show"], env=_WIDE).output)
 
 
+class TestBaseUrlErrorsReachNoLog:
+    """A rejected base URL reaches neither stdout nor stderr, in either mode.
+
+    Both streams get captured — ``-o json`` output by a wrapper script, stderr by
+    CI logs and by whoever the user pastes the failure to — so quoting the value
+    would publish the credential the check exists to keep out of those logs. The
+    value reaches the check by three routes and each is exercised here.
+    """
+
+    LEAKY = [
+        pytest.param("https://user:SECRET@api.hydradb.com", id="userinfo"),
+        pytest.param("https://user:SECRET@api.hydradb.com＃x", id="nfkc-fullwidth-hash"),
+        pytest.param("http://api.example.com/SECRET", id="cleartext-path"),
+    ]
+    MODES = [pytest.param(["--output", "json"], id="json"), pytest.param([], id="text")]
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_config_set_still_names_the_source(self, url, flags):
+        result = runner.invoke(app, [*flags, "config", "set", "base_url", url], env=_WIDE)
+        assert result.exit_code == 1
+        assert "SECRET" not in result.output
+        assert "SECRET" not in result.stderr
+        assert "config set base_url" in _flat(result.stderr)
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_login_refuses_before_anything_is_sent(self, url, flags):
+        with patch("hydradb_cli.commands.auth.build_wrapper") as build:
+            result = runner.invoke(
+                app,
+                [*flags, "login", "--api-key", "k-abcdef1234567890", "--database", "t1", "--base-url", url],
+                env=_WIDE,
+            )
+        assert result.exit_code == 1
+        assert "SECRET" not in result.output
+        assert "SECRET" not in result.stderr
+        assert "--base-url" in _flat(result.stderr)
+        build.assert_not_called()
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_the_reader_commands_leak_neither_stream(self, url, flags, monkeypatch):
+        """doctor, config show and whoami all resolve the URL through the same check."""
+        _auth()
+        monkeypatch.setenv("HYDRADB_BASE_URL", url)
+        for command in (["config", "show"], ["doctor"], ["whoami"]):
+            result = runner.invoke(app, [*flags, *command], env=_WIDE)
+            assert result.exit_code == 1, command
+            assert "SECRET" not in result.output, command
+            assert "SECRET" not in result.stderr, command
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_a_hand_edited_config_file_leaks_neither_stream(self, url, flags):
+        _auth()
+        hydradb_cli.config.CONFIG_FILE.write_text(json.dumps({"api_key": "k-abcdef1234567890", "base_url": url}))
+        for command in (["config", "show"], ["doctor"], ["whoami"]):
+            result = runner.invoke(app, [*flags, *command], env=_WIDE)
+            assert result.exit_code == 1, command
+            assert "SECRET" not in result.output, command
+            assert "SECRET" not in result.stderr, command
+
+
 class TestWhoamiAndConfigShowNameTheDatabaseVariable:
     """OSS-199: `whoami` and `config show` name the variable that set the database.
 
