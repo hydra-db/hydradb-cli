@@ -130,10 +130,7 @@ def _read_config_file() -> dict:
     if not CONFIG_FILE.exists():
         return {}
     try:
-        # Read as the encoding it was written with, not the machine's locale:
-        # JSON is UTF-8 (RFC 8259), and a locale of cp1252 would decode the
-        # bytes of a non-ASCII database name into mojibake instead of failing.
-        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CONFIG_FILE.read_text())
     except json.JSONDecodeError as e:
         _config_file_error(f"is not valid JSON ({e})")
     except UnicodeError as e:
