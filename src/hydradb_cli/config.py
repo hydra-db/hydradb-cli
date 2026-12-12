@@ -264,14 +264,31 @@ def _insecure_http_allowed() -> bool:
     return os.environ.get(ENV_ALLOW_INSECURE_HTTP, "").strip().lower() in _INSECURE_HTTP_TRUTHY
 
 
+def _display_origin(url: str) -> str:
+    """``scheme://host[:port]`` from ``url``: the origin, and nothing after it.
+
+    Only ever called with a value that has already passed :func:`validate_base_url`,
+    so the scheme, host and port are known to be present and readable. Everything
+    past the authority is dropped deliberately: a base URL can carry a credential
+    in its path or its query, and this string is written to stderr, which ``-o json``
+    output and CI logs both capture.
+    """
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"  # an IPv6 literal is bracketed inside an authority
+    port = parsed.port
+    return f"{parsed.scheme}://{host}:{port}" if port is not None else f"{parsed.scheme}://{host}"
+
+
 def _warn_insecure_http(url: str) -> None:
-    """Warn once per process that the override is in force."""
+    """Warn once per process that the override is in force, naming only the origin."""
     global _warned_insecure_http
     if _warned_insecure_http:
         return
     _warned_insecure_http = True
     print(  # noqa: T201 - deliberate one-line stderr warning
-        f"warning: {ENV_ALLOW_INSECURE_HTTP} is set, so requests to {url} go over http:// "
+        f"warning: {ENV_ALLOW_INSECURE_HTTP} is set, so requests to {_display_origin(url)} go over http:// "
         "and your API key is sent in cleartext.",
         file=sys.stderr,
     )
@@ -303,43 +320,63 @@ def validate_base_url(url: str, source: str = "the base URL setting") -> str:
     file, or a flag — because the fix differs for each: an env var is exported
     again or unset, the file is edited or set with ``config set``, and a flag is
     retyped. The message names it, states what is wrong, and says what to do.
+
+    The rejected value is never quoted back. It is written to stderr, and stderr
+    is what ``-o json`` output and CI logs capture, so echoing a base URL like
+    ``https://user:SECRET@api.hydradb.com`` would put a live credential into every
+    log the error touches — the exact disclosure this check exists to prevent.
+    Only the host of a URL that already parsed may be named.
     """
     if not isinstance(url, str):
-        _base_url_error(source, f"is not text but {type(url).__name__} ({url!r})", _BASE_URL_FIX)
+        _base_url_error(source, f"is not text but {type(url).__name__}", _BASE_URL_FIX)
     raw = url.strip()
     if not raw:
         _base_url_error(source, "is empty", _BASE_URL_FIX)
     if any(char.isspace() for char in raw):
-        _base_url_error(source, f"contains whitespace ({raw!r})", "Remove the whitespace.")
+        _base_url_error(source, "contains whitespace", "Remove the whitespace.")
     try:
         parsed = urlsplit(raw)
-    except ValueError as e:
-        _base_url_error(source, f"is not a URL ({raw!r}: {e})", _BASE_URL_FIX)
+    except ValueError:
+        # The exception is not interpolated: for a netloc that changes under NFKC
+        # normalization (a fullwidth '#', say) its message quotes the netloc, and
+        # the netloc is exactly where any user:pass@ credential would sit.
+        _base_url_error(source, "is not a URL", _BASE_URL_FIX)
     if not parsed.scheme or not parsed.hostname:
-        _base_url_error(source, f"is not an absolute URL with a scheme and host ({raw!r})", _BASE_URL_FIX)
+        _base_url_error(source, "is not an absolute URL with a scheme and host", _BASE_URL_FIX)
     if parsed.scheme not in ("http", "https"):
         _base_url_error(
             source,
-            f"uses the scheme '{parsed.scheme}' ({raw!r})",
+            f"uses the scheme '{parsed.scheme}'",
             f"Use https:// instead of {parsed.scheme}://.",
         )
     if "@" in parsed.netloc:
         _base_url_error(
             source,
-            f"embeds credentials before the host ({raw!r})",
+            "embeds credentials before the host",
             "Remove the user:pass@ part; the API key travels as a bearer token, not in the URL.",
         )
-    if parsed.query or parsed.fragment:
+    try:
+        # urlsplit defers the port: ':abc' and ':99999' parse without complaint and
+        # only fail when the value is read. Assigning to '_' rather than leaving a
+        # bare expression, which ruff reads as a statement with no effect.
+        _ = parsed.port
+    except ValueError:
+        _base_url_error(source, "has an invalid port", "Use a numeric port between 0 and 65535.")
+    if "?" in raw or "#" in raw:
+        # Tested against the raw string, not parsed.query/parsed.fragment: a bare
+        # 'https://host/?' or 'https://host#' parses to an empty query and fragment,
+        # so it slips through and is then taken for an origin the client appends
+        # its API path to — hiding that path behind the query.
         _base_url_error(
             source,
-            f"includes a query string or fragment ({raw!r})",
+            "includes a query string or fragment",
             "Use the bare origin with no '?' or '#'.",
         )
     if parsed.scheme == "http" and not _is_loopback_host(parsed.hostname):
         if not _insecure_http_allowed():
             _base_url_error(
                 source,
-                f"uses http://, which sends your API key in cleartext ({raw!r})",
+                "uses http://, which sends your API key in cleartext",
                 f"Use https://, or set {ENV_ALLOW_INSECURE_HTTP}=1 to override this check.",
             )
         _warn_insecure_http(raw)
