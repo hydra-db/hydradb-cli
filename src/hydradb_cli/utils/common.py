@@ -5,6 +5,7 @@ import os
 import sys
 
 import httpx
+from rich.markup import escape
 
 from hydradb_cli import __version__, telemetry
 from hydradb_cli.config import (
@@ -17,7 +18,7 @@ from hydradb_cli.config import (
     get_graph_collection,
 )
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.output import print_error, warn_deprecated
+from hydradb_cli.output import get_output_format, print_error, warn_deprecated
 
 
 def mask_api_key(key: str) -> str:
@@ -27,14 +28,42 @@ def mask_api_key(key: str) -> str:
     return "***"
 
 
+# The no-sign-up hosted database is not live yet. When it ships, set this to its command
+# (one line) and it is printed as the first hosted step.
+HOSTED_INSTANT_SETUP: str | None = None
+
+
+def no_api_key_message() -> str:
+    """The setup choice printed when no API key is configured: hosted first, then local.
+
+    Plain lines with exact commands, so an agent can finish setup without the docs. The
+    same two options are printed by the HydraDB MCP server and the coding-agent plugins.
+    """
+    hosted = ["1. Hosted HydraDB (recommended):"]
+    if HOSTED_INSTANT_SETUP:
+        hosted.append(f"   Start now, no sign-up: {HOSTED_INSTANT_SETUP}")
+    hosted += [
+        "   Get an API key: https://dashboard.hydradb.com/keys",
+        "   Then run: hydradb login --api-key <key>",
+    ]
+    return "\n".join(
+        [
+            "No API key configured. Choose one option:",
+            *hosted,
+            "2. Local dev mode (free, no account):",
+            '   pip install "selfgraph[mcp]" && selfgraph install',
+            "   A later release adds a command to move local data to hosted.",
+        ]
+    )
+
+
 def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        print_error(
-            "No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.",
-            error_class="missing_api_key",
-        )
+        # Escaped for Rich in human mode only: "selfgraph[mcp]" must print as typed.
+        message = no_api_key_message()
+        print_error(message if get_output_format() == "json" else escape(message), error_class="missing_api_key")
     return key  # type: ignore[return-value]
 
 
@@ -42,6 +71,8 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
     """Get the database (tenant) scope from argument, config, or exit with error."""
     tid = tenant_id or get_database()
     if not tid or not tid.strip():
+        # A fresh install has neither: the missing key, with its setup choice, comes first.
+        require_api_key()
         print_error(
             "No database specified. Use --database or run 'hydradb config set database <id>'.",
             error_class="missing_database",
