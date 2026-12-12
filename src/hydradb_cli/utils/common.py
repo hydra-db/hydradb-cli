@@ -71,6 +71,8 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
     """Get the database (tenant) scope from argument, config, or exit with error."""
     tid = tenant_id or get_database()
     if not tid or not tid.strip():
+        # A fresh install has neither: the missing key, with its setup choice, comes first.
+        require_api_key()
         print_error(
             "No database specified. Use --database or run 'hydradb config set database <id>'.",
             error_class="missing_database",

@@ -1890,6 +1890,21 @@ class TestNoApiKeyChoice:
         assert result.exit_code == 1
         self._assert_choice(json.loads(result.stderr)["error"])
 
+    @pytest.mark.parametrize("argv", [["query", "hello"], ["list"], ["ingest", "--text", "hi"], ["verify", "abc"]])
+    def test_a_scoped_command_on_a_fresh_install_prints_both_options(self, argv):
+        human = runner.invoke(app, argv, env=_WIDE)
+        machine = runner.invoke(app, ["-o", "json", *argv])
+        assert human.exit_code == 1 and machine.exit_code == 1
+        self._assert_choice(human.stderr)
+        self._assert_choice(json.loads(machine.stderr)["error"])
+
+    def test_a_key_without_a_database_still_reports_the_database(self):
+        save_config(api_key="test-key-abcdef1234567890")
+        result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "No database specified" in result.stderr
+        assert self.HOSTED not in result.stderr
+
     def test_doctor_without_a_key_prints_both_options_and_exits_zero(self):
         human = runner.invoke(app, ["doctor"], env=_WIDE)
         machine = runner.invoke(app, ["-o", "json", "doctor"])
