@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 import hydradb_cli.config
 import hydradb_cli.output
+import hydradb_cli.utils.common
 from hydradb_cli.config import save_config
 from hydradb_cli.main import app
 
@@ -1860,6 +1861,54 @@ class TestDatabase:
         assert result.exit_code == 0
         assert w.databases.stats.called
         assert w.databases.readiness.called
+
+
+class TestNoApiKeyChoice:
+    """No API key: print hosted first, then local dev mode, with exact commands."""
+
+    HOSTED = "1. Hosted HydraDB (recommended):"
+    KEY_URL = "Get an API key: https://dashboard.hydradb.com/keys"
+    LOGIN = "Then run: hydradb login --api-key <key>"
+    LOCAL = "2. Local dev mode (free, no account):"
+    SELFGRAPH = 'pip install "selfgraph[mcp]" && selfgraph install'
+
+    def _assert_choice(self, text: str) -> None:
+        lines = [line.strip() for line in _ANSI_RE.sub("", text).splitlines()]
+        order = [self.HOSTED, self.KEY_URL, self.LOGIN, self.LOCAL, self.SELFGRAPH]
+        for want in order:
+            assert want in lines, f"missing line {want!r} in:\n{text}"
+        assert [lines.index(want) for want in order] == sorted(lines.index(want) for want in order)
+
+    def test_a_command_without_a_key_prints_both_options(self):
+        result = runner.invoke(app, ["database", "list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "No API key configured" in result.stderr
+        self._assert_choice(result.stderr)
+
+    def test_json_error_carries_both_options(self):
+        result = runner.invoke(app, ["-o", "json", "database", "list"])
+        assert result.exit_code == 1
+        self._assert_choice(json.loads(result.stderr)["error"])
+
+    def test_doctor_without_a_key_prints_both_options_and_exits_zero(self):
+        human = runner.invoke(app, ["doctor"], env=_WIDE)
+        machine = runner.invoke(app, ["-o", "json", "doctor"])
+        assert human.exit_code == 0 and machine.exit_code == 0
+        self._assert_choice(human.stdout)
+        self._assert_choice(json.loads(machine.stdout)["next_steps"])
+
+    def test_doctor_with_a_key_does_not_print_the_choice(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            human = runner.invoke(app, ["doctor"], env=_WIDE)
+            machine = runner.invoke(app, ["-o", "json", "doctor"])
+        assert self.HOSTED not in human.output
+        assert "next_steps" not in json.loads(machine.stdout)
+
+    def test_instant_hosted_setup_is_the_first_hosted_step_once_set(self, monkeypatch):
+        monkeypatch.setattr("hydradb_cli.utils.common.HOSTED_INSTANT_SETUP", "hydradb claim")
+        lines = hydradb_cli.utils.common.no_api_key_message().splitlines()
+        assert lines[lines.index(self.HOSTED) + 1] == "   Start now, no sign-up: hydradb claim"
 
 
 class TestDoctor:

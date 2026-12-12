@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **No API key now prints a setup choice, hosted first.** Any command that needs a key, and `doctor` without a key, print two options with exact commands: hosted HydraDB (get a key at https://dashboard.hydradb.com/keys, then `hydradb login --api-key <key>`), or free local dev mode with SelfGraph (`pip install "selfgraph[mcp]" && selfgraph install`). `doctor -o json` adds the same text as `next_steps`. Nothing changes when a key is set.
+
 ### Fixed
 
 - **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
