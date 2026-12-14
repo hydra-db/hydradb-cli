@@ -70,8 +70,6 @@ _WORKSPACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _pending: list[threading.Thread] = []
 # The running command's path, from when it starts until its events are sent or dropped.
 _command: list[str] | None = None
-# True when the running command only shows the version or help: it sends nothing.
-_informational = False
 # Events captured during the running command: (event, properties, uuid, timestamp).
 _queue: list[tuple[str, dict[str, Any], str, str]] = []
 # A workspace the API named before the install id existed (a first login), as
@@ -155,9 +153,9 @@ def sanitize(properties: dict[str, Any]) -> dict[str, Any]:
 # that runs during `telemetry disable` cannot write the old choice back.
 #
 #   telemetry.json          {"install_id": ...}, created once, never rewritten
-#   telemetry-install-pending  present from the first run (which shows the
-#                           notice and sends nothing) until a later command
-#                           sends cli_installed
+#   telemetry-install-pending  made by the first run after it showed the
+#                           notice; removed by the later command that sends
+#                           cli_installed
 #   telemetry-disabled      present after `hydradb telemetry disable`
 #   telemetry-account.json  {"workspace_id": ..., "binding": ...}, the API's
 #                           answer for one key at one API origin
@@ -294,16 +292,11 @@ def _current_binding() -> str | None:
 # ── Events ───────────────────────────────────────────────────────────────────
 
 
-def on_start(command: list[str], *, informational: bool = False) -> None:
-    """Note that ``command`` started. Nothing is decided, written or sent until :func:`finish`.
-
-    ``informational`` is true for ``--version`` and ``--help``: such a run can
-    show the notice, but it sends nothing.
-    """
-    global _command, _informational
+def on_start(command: list[str]) -> None:
+    """Note that ``command`` started. Nothing is decided, written or sent until :func:`finish`."""
+    global _command
     with contextlib.suppress(Exception):  # telemetry never affects the command
         _command = list(command)
-        _informational = informational
         _queue.clear()
 
 
@@ -313,21 +306,30 @@ def capture(event: str, properties: dict[str, Any] | None = None) -> None:
         _queue.append((event, dict(properties or {}), str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
 
 
-def finish() -> None:
+def _show_notice() -> None:
+    print(f"{NOTICE}\n{FIRST_RUN_NOTE}", file=sys.stderr)
+
+
+def finish(*, informational: bool = False) -> None:
     """At the end of a command: send its events in the background, or drop them when telemetry is off.
 
-    The first run with telemetry on creates the install id and the
-    pending-install marker, prints the notice, and sends nothing: the user
-    sees the notice, and the off switch, before any event is sent.
-    ``hydradb telemetry ...`` never counts as the first run. A later command
-    that is not ``--version`` or ``--help`` removes the marker and sends
-    ``cli_installed`` with its own events. When the install id cannot be saved
-    nothing is sent, or every run would count as an install. Runs once per
-    command; later calls do nothing.
+    The first run with telemetry on prints the notice, then creates the
+    install id, then the pending-install marker, and sends nothing: the user
+    sees the notice, and the off switch, before any event is sent. Because the
+    notice comes before the install id, a command that finds an install id
+    knows the notice was shown. Only the run that creates the install id makes
+    the marker, so concurrent first runs count one install.
+    ``hydradb telemetry ...`` never counts as the first run.
+
+    ``informational`` is true when the run only showed the version or help:
+    it sends nothing. A later command that is not informational removes the
+    marker and sends ``cli_installed`` with its own events. When the install
+    id cannot be saved nothing is sent, or every run would count as an
+    install. Runs once per command; later calls do nothing.
     """
-    global _command, _unsaved_account, _informational
-    command, held, unsaved, informational = _command, list(_queue), _unsaved_account, _informational
-    _command, _unsaved_account, _informational = None, None, False
+    global _command, _unsaved_account
+    command, held, unsaved = _command, list(_queue), _unsaved_account
+    _command, _unsaved_account = None, None
     _queue.clear()
     with contextlib.suppress(Exception):  # telemetry never affects the command
         if command is None or disabled_reason():
@@ -336,14 +338,12 @@ def finish() -> None:
         if install_id is None:
             if command[:1] == ["telemetry"]:
                 return
-            # Mark the install as pending first, so a crash between the two
-            # writes cannot leave an install id that never reports its install.
-            config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            _pending_file().touch()
-            if _create_install_id() is None:  # another first run created it, and shows the notice
+            config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)  # an unwritable state shows no notice
+            _show_notice()
+            if _create_install_id() is None:  # another first run created it, and makes the marker
                 return
-            print(f"{NOTICE}\n{FIRST_RUN_NOTE}", file=sys.stderr)
-            if unsaved and _install_id():
+            _pending_file().touch()
+            if unsaved:
                 _save_account(*unsaved)
             return
         if unsaved:

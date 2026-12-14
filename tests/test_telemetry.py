@@ -156,6 +156,8 @@ class TestFirstRun:
             pytest.param(["--help"], id="help"),
             pytest.param([], id="no-args"),
             pytest.param(["database", "create", "--help"], id="command-help"),
+            pytest.param(["--version", "list"], id="version-before-a-command"),
+            pytest.param(["-o", "json", "list", "--help"], id="help-after-a-root-option"),
         ],
     )
     def test_version_and_help_never_send(self, posts, args):
@@ -164,6 +166,25 @@ class TestFirstRun:
 
         assert telemetry.NOTICE not in result.stderr
         assert posts() == []
+        assert (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
+
+    def test_help_as_an_option_value_is_a_real_command(self, posts):
+        runner.invoke(app, ["--version"])
+        result = runner.invoke(app, ["login", "--api-key", "--help"])
+
+        assert result.exit_code == 0
+        assert [e["event"] for e in _events(posts())] == ["cli_installed", "cli_logged_in"]
+
+    def test_the_notice_is_shown_before_the_install_id_exists(self, posts, monkeypatch):
+        # A command finding an install id may send at once, so the notice must come first.
+        order: list[str] = []
+        real_notice, real_create = telemetry._show_notice, telemetry._create_install_id
+        monkeypatch.setattr(telemetry, "_show_notice", lambda: (order.append("notice"), real_notice()))
+        monkeypatch.setattr(telemetry, "_create_install_id", lambda: (order.append("install_id"), real_create())[1])
+
+        runner.invoke(app, ["--version"])
+
+        assert order == ["notice", "install_id"]
         assert (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
 
     def test_an_install_from_an_older_version_does_not_count_again(self, posts):
@@ -420,10 +441,11 @@ class TestEvents:
             return real_create()
 
         monkeypatch.setattr(telemetry, "_create_install_id", other_run_wins)
-        result = runner.invoke(app, ["--version"])
+        runner.invoke(app, ["--version"])
 
-        assert telemetry.NOTICE not in result.stderr
+        # The losing run sends nothing and makes no marker: only the winner's marker counts the install.
         assert posts() == []
+        assert not (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
 
 
 class TestNeverBlocks:
