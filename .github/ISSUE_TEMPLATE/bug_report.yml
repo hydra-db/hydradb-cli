@@ -12,7 +12,7 @@ body:
     attributes:
       label: CLI Version
       description: "Output of `hydradb --version`"
-      placeholder: "hydradb-cli 0.1.0"
+      placeholder: "hydradb-cli 0.2.5"
     validations:
       required: true
 

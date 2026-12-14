@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **Telemetry shows its notice before it sends anything.** The first run (for example `hydradb --version`) printed the notice and sent `cli_installed` in the same run, so a user could not turn telemetry off first. Now the first run prints the notice and sends nothing. `cli_installed` goes with the first later command that is not `--version` or `--help`, and `--version` and `--help` never send. The installer runs its `--version` check with `HYDRADB_TELEMETRY=0`, so the user's own first command shows the notice. An install made by an older version does not send `cli_installed` again.
+- **The README matches `list` without `--kind`.** It said only knowledge sources return. Since 0.2.4, `list` without `--kind` returns knowledge and memories together in `sources`, each with its `type`.
+- **The README, installer and bug template name the current version (0.2.5).** They named 0.2.0 or 0.1.0. A test now fails when one of them does not match the package version, so a release bump must update them.
 - **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
 
 ## 0.2.5 - 2026-12-10

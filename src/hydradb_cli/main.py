@@ -130,6 +130,18 @@ def command_path(args: list[str], root: Any, ctx: Any) -> list[str]:
     return path
 
 
+def is_informational(args: list[str], path: list[str]) -> bool:
+    """True when ``args`` only ask for the version or for help, so telemetry sends nothing.
+
+    That is no arguments at all (the root help), ``--help`` anywhere before
+    ``--``, or ``--version``/``-v`` with no command.
+    """
+    words = args[: args.index("--")] if "--" in args else args
+    if not words or "--help" in words:
+        return True
+    return not path and any(word in ("--version", "-v") for word in words)
+
+
 def _failure_class(exc: Exception) -> dict[str, Any] | None:
     """Telemetry's account of why a command stopped, or ``None`` when it did not fail.
 
@@ -153,7 +165,9 @@ class _OutputAnywhereGroup(TyperGroup):
         args = hoist_output_flag(list(args), self, ctx)
         if not ctx.resilient_parsing:  # shell completion runs no command
             ctx.meta["hydradb.command"] = command_path(args, self, ctx)
-            telemetry.on_start(ctx.meta["hydradb.command"])
+            telemetry.on_start(
+                ctx.meta["hydradb.command"], informational=is_informational(args, ctx.meta["hydradb.command"])
+            )
         try:
             return super().parse_args(ctx, args)
         except Exception:  # --version exits here, before invoke
