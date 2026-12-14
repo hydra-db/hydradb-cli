@@ -5,7 +5,6 @@ import os
 import sys
 
 import httpx
-from rich.markup import escape
 
 from hydradb_cli import __version__, telemetry
 from hydradb_cli.config import (
@@ -18,7 +17,7 @@ from hydradb_cli.config import (
     get_graph_collection,
 )
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.output import get_output_format, print_error, warn_deprecated
+from hydradb_cli.output import print_error, warn_deprecated
 
 
 def mask_api_key(key: str) -> str:
@@ -61,9 +60,8 @@ def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        # Escaped for Rich in human mode only: "selfgraph[mcp]" must print as typed.
-        message = no_api_key_message()
-        print_error(message if get_output_format() == "json" else escape(message), error_class="missing_api_key")
+        # print_error escapes Rich markup, so "selfgraph[mcp]" prints as typed.
+        print_error(no_api_key_message(), error_class="missing_api_key")
     return key  # type: ignore[return-value]
 
 
