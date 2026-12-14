@@ -1,16 +1,21 @@
 """Tests for hydradb_cli.output module."""
 
 import json
+import re
 
 import pytest
+import typer
 
 from hydradb_cli.output import (
+    console,
     get_output_format,
+    make_table,
     print_error,
     print_json,
     print_result,
     print_success,
     print_table,
+    print_warning,
     set_output_format,
 )
 
@@ -119,3 +124,62 @@ class TestPrintTable:
         set_output_format("human")
         print_table(["ID"], [])
         assert "No results" in capsys.readouterr().out
+
+
+_PAYLOAD = "x[/dim][red bold]FAKE[/red bold]"
+
+
+class TestMarkupEscaping:
+    """Values containing brackets print literally instead of raising MarkupError."""
+
+    def test_print_success_escapes_markup(self, capsys):
+        set_output_format("human")
+        print_success(_PAYLOAD)
+        assert _PAYLOAD in capsys.readouterr().out
+
+    def test_print_warning_escapes_markup(self, capsys):
+        set_output_format("human")
+        print_warning(_PAYLOAD)
+        assert _PAYLOAD in capsys.readouterr().out
+
+    def test_print_error_escapes_markup_and_still_exits(self, capsys):
+        set_output_format("human")
+        with pytest.raises(typer.Exit):
+            print_error(_PAYLOAD)
+        assert _PAYLOAD in capsys.readouterr().err
+
+    def test_print_error_escapes_markup_and_keeps_request_id(self, capsys):
+        set_output_format("human")
+        with pytest.raises(typer.Exit) as raised:
+            print_error(_PAYLOAD, request_id="rid[1]")
+        err = capsys.readouterr().err
+        assert _PAYLOAD in err
+        assert "request id: rid[1]" in err
+        assert "request id: rid\\[1]" not in err
+        assert raised.value.exit_code == 1
+
+    def test_print_error_json_keeps_brackets_and_request_id(self, capsys):
+        set_output_format("json")
+        with pytest.raises(typer.Exit) as raised:
+            print_error("notes[draft]", request_id="rid-1")
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert json.loads(captured.err) == {
+            "success": False,
+            "error": "notes[draft]",
+            "request_id": "rid-1",
+        }
+        assert raised.value.exit_code == 1
+
+    def test_print_table_escapes_headers_and_cells(self, capsys):
+        set_output_format("human")
+        print_table([_PAYLOAD], [[_PAYLOAD]])
+        out = capsys.readouterr().out
+        assert _PAYLOAD in out
+
+    def test_make_table_title_escapes_markup(self, capsys):
+        set_output_format("human")
+        console.print(make_table("A", rows=[["x"]], title=_PAYLOAD))
+        # The title renders above a narrow table and wraps mid-word.
+        flat = re.sub(r"\s+", "", capsys.readouterr().out)
+        assert _PAYLOAD.replace(" ", "") in flat

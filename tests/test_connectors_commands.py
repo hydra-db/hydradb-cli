@@ -331,6 +331,50 @@ def test_empty_list_points_at_create():
     assert "connectors create" in _text(result)
 
 
+def test_get_prints_bracketed_connector_name_literally():
+    """A connector named like Rich markup must render literally, not crash."""
+    payload = "x[/dim][red]PWNED"
+    _auth()
+    w = _wrapper(
+        get={
+            "connector_id": "c1",
+            "name": payload,
+            "provider": "slack",
+            "database": "t1",
+            "collection": "col",
+            "provider_account_scope": "scope",
+            "status": "active",
+            "lifecycle": "enabled",
+        }
+    )
+    with _patch(w):
+        result = runner.invoke(app, ["connectors", "get", "c1"], env=_WIDE)
+
+    assert result.exit_code == 0
+    assert payload in _text(result)
+
+
+def test_status_prints_bracketed_name_and_status_literally():
+    name_payload = "x[/dim][red]PWNED"
+    status_payload = "y[/bold][green]FAKE"
+    _auth()
+    w = _wrapper(
+        get={
+            "connector_id": "c1",
+            "name": name_payload,
+            "provider": "slack",
+            "sync_status": status_payload,
+            "active_resource_count": 1,
+        }
+    )
+    with _patch(w):
+        result = runner.invoke(app, ["connectors", "status", "c1"], env=_WIDE)
+
+    assert result.exit_code == 0
+    assert name_payload in _text(result)
+    assert status_payload in _text(result)
+
+
 def test_status_flags_a_connector_with_no_active_resources():
     """The common "why is nothing syncing" case, named rather than left implicit."""
     _auth()
