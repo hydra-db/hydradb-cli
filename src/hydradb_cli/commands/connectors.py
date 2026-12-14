@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import typer
+from rich.markup import escape
 
 from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.output import (
@@ -181,7 +182,7 @@ def _read_credentials(from_stdin: bool, provider_schema: dict | None = None) -> 
     collected: dict[str, str] = {}
     for name, description in fields:
         if description:
-            console.print(f"  [dim]{name}: {description}[/dim]")
+            console.print(f"  [dim]{escape(str(name))}: {escape(str(description))}[/dim]")
         collected[name] = typer.prompt(f"  {name}", hide_input=True)
     return collected
 
@@ -304,9 +305,9 @@ def _print_provider_detail(provider_id: str, detail: dict) -> None:
     console.print(
         make_kv_table(
             [
-                ("provider", detail.get("provider", provider_id)),
-                ("indexed objects", ", ".join(detail.get("indexed_object_types") or []) or "—"),
-                ("credentials", ", ".join(name for name, _ in fields) or "—"),
+                ("provider", escape(str(detail.get("provider", provider_id)))),
+                ("indexed objects", escape(", ".join(detail.get("indexed_object_types") or []) or "—")),
+                ("credentials", escape(", ".join(name for name, _ in fields) or "—")),
             ],
             title=f"Provider: {provider_id}",
         )
@@ -344,7 +345,7 @@ def _print_provider_detail(provider_id: str, detail: dict) -> None:
         # though each were a queryable handle.
         console.print(
             "  [dim]Searchable (combined text index, not individually targetable): "
-            + ", ".join(f.get("name", "?") for f in searchable)
+            + escape(", ".join(str(f.get("name", "?")) for f in searchable))
             + "[/dim]"
         )
 
@@ -392,14 +393,14 @@ def get_connector(
 
 def _connector_rows(c: dict) -> list[tuple[str, str]]:
     return [
-        ("connector_id", str(c.get("connector_id", "—"))),
-        ("name", str(c.get("name") or "—")),
-        ("provider", str(c.get("provider", "—"))),
-        ("database", str(c.get("database", "—"))),
-        ("collection", str(c.get("collection") or "—")),
-        ("scope", str(c.get("provider_account_scope") or "—")),
-        ("status", str(c.get("status", "—"))),
-        ("lifecycle", str(c.get("lifecycle", "—"))),
+        ("connector_id", escape(str(c.get("connector_id", "—")))),
+        ("name", escape(str(c.get("name") or "—"))),
+        ("provider", escape(str(c.get("provider", "—")))),
+        ("database", escape(str(c.get("database", "—")))),
+        ("collection", escape(str(c.get("collection") or "—"))),
+        ("scope", escape(str(c.get("provider_account_scope") or "—"))),
+        ("status", escape(str(c.get("status", "—")))),
+        ("lifecycle", escape(str(c.get("lifecycle", "—")))),
     ]
 
 
@@ -419,14 +420,14 @@ def status(
     console.print(
         make_kv_table(
             [
-                ("sync_status", str(connector.get("sync_status", "—"))),
-                ("last successful", _relative(connector.get("last_successful_sync_at"))),
-                ("last attempted", _relative(connector.get("last_attempted_sync_at"))),
-                ("next sync", _relative(connector.get("next_sync_at"))),
-                ("interval", f"{interval}s" if interval else "—"),
-                ("cycles completed", str(connector.get("sync_cycles_completed", "—"))),
-                ("documents dispatched", str(connector.get("documents_dispatched", "—"))),
-                ("active resources", str(connector.get("active_resource_count", "—"))),
+                ("sync_status", escape(str(connector.get("sync_status", "—")))),
+                ("last successful", escape(_relative(connector.get("last_successful_sync_at")))),
+                ("last attempted", escape(_relative(connector.get("last_attempted_sync_at")))),
+                ("next sync", escape(_relative(connector.get("next_sync_at")))),
+                ("interval", escape(f"{interval}s" if interval else "—")),
+                ("cycles completed", escape(str(connector.get("sync_cycles_completed", "—")))),
+                ("documents dispatched", escape(str(connector.get("documents_dispatched", "—")))),
+                ("active resources", escape(str(connector.get("active_resource_count", "—")))),
             ],
             title=f"Sync status: {connector.get('name') or connector_id}",
         )
@@ -497,7 +498,7 @@ def create(
         return
     print_success(f"Created connector {connector_id} ({provider}).")
     console.print(
-        f"  [dim]Next: 'hydradb connectors discover {connector_id}' to see what is available, "
+        f"  [dim]Next: 'hydradb connectors discover {escape(str(connector_id))}' to see what is available, "
         "then 'configure' to activate it.[/dim]"
     )
 
@@ -548,7 +549,7 @@ def discover(
     console.print("  [dim]Activate these with 'hydradb connectors configure <id> -r <resource-id>:<type>'.[/dim]")
     next_cursor = result.get("next_cursor") or result.get("cursor")
     if next_cursor:
-        console.print(f"  [dim]More available — pass --cursor {next_cursor}.[/dim]")
+        console.print(f"  [dim]More available — pass --cursor {escape(str(next_cursor))}.[/dim]")
 
 
 @app.command(name="configure")
@@ -601,7 +602,7 @@ def configure(
         print_json(_redact(result))
         return
     print_success(f"Configured {len(payload)} resource(s) on {connector_id}.")
-    console.print(f"  [dim]Next: 'hydradb connectors sync {connector_id}' to run a cycle now.[/dim]")
+    console.print(f"  [dim]Next: 'hydradb connectors sync {escape(str(connector_id))}' to run a cycle now.[/dim]")
 
 
 @app.command(name="resources")
@@ -709,7 +710,7 @@ def sync(
     print_success(f"Sync triggered for {connector_id}.")
     console.print(
         "  [dim]Syncing is asynchronous — the data is not queryable until the cycle finishes. "
-        f"Check with 'hydradb connectors status {connector_id}'.[/dim]"
+        f"Check with 'hydradb connectors status {escape(str(connector_id))}'.[/dim]"
     )
 
 
