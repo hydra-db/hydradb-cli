@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Billing refusals print one plain line.** When the API refuses with HTTP 402 `PLAN_LIMITED`, the CLI prints `Your HydraDB workspace is read-only until you add a plan: <upgrade_url>`. For `DAILY_LIMIT` or `DAILY_READ_LIMIT` it prints `Daily <counter> limit reached (<used>/<limit>); resets at <resets_at>`. Both exit 1. A file upload refused with any 402 now stops at once. Before, it sent each file of the batch again on its own, and every resend was refused the same way.
 - **Telemetry shows its notice before it sends anything.** The first run (for example `hydradb --version`) printed the notice and sent `cli_installed` in the same run, so a user could not turn telemetry off first. Now the first run prints the notice and sends nothing. `cli_installed` goes with the first later command that is not `--version` or `--help`, and `--version` and `--help` never send. The installer runs its `--version` check with `HYDRADB_TELEMETRY=0`, so the user's own first command shows the notice. An install made by an older version does not send `cli_installed` again.
 - **The README matches `list` without `--kind`.** It said only knowledge sources return. Since 0.2.4, `list` without `--kind` returns knowledge and memories together in `sources`, each with its `type`.
 - **The README, installer and bug template name the current version (0.2.5).** They named 0.2.0 or 0.1.0. A test now fails when one of them does not match the package version, so a release bump must update them.
