@@ -16,7 +16,7 @@ from hydradb_cli.config import (
     get_database,
     get_graph_collection,
 )
-from hydradb_cli.hydra import HydraDB, HydraDBClientError
+from hydradb_cli.hydra import HydraDB, HydraDBClientError, billing_message
 from hydradb_cli.output import print_error, warn_deprecated
 
 
@@ -191,6 +191,10 @@ def handle_api_error(e: HydraDBClientError, hint: str | None = None) -> None:
     """Print an API error with its HTTP status and the server's message, then exit."""
     if e.status_code == 0:
         print_error(f"Connection error: {e.detail}", error_class="network_error")
+    billing = billing_message(e)
+    if billing:
+        # A billing refusal (PLAN_LIMITED / DAILY_*): one plain line, no retry hint.
+        print_error(billing, request_id=getattr(e, "request_id", None), error_class="api_error", http_status=402)
     label = _STATUS_LABELS.get(e.status_code, "API error")
     msg = _extract_error_message(e.detail)
     hint = hint or _STATUS_HINTS.get(e.status_code)

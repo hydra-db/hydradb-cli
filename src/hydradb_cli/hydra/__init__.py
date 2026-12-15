@@ -5,6 +5,6 @@ package implements.
 """
 
 from hydradb_cli.hydra.client import HydraDB
-from hydradb_cli.hydra.errors import HydraDBClientError, translate_sdk_error
+from hydradb_cli.hydra.errors import HydraDBClientError, billing_message, translate_sdk_error
 
-__all__ = ["HydraDB", "HydraDBClientError", "translate_sdk_error"]
+__all__ = ["HydraDB", "HydraDBClientError", "billing_message", "translate_sdk_error"]
