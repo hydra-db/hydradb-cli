@@ -103,22 +103,121 @@ def _auth():
 
 
 class TestFirstRun:
-    def test_first_run_prints_the_notice_and_sends_cli_installed(self, posts):
+    @pytest.mark.parametrize(
+        "first_command",
+        [
+            pytest.param(["--version"], id="version"),
+            pytest.param(["--help"], id="help"),
+            pytest.param(["list", "--bogus"], id="failed-command"),
+            pytest.param(["login", "--api-key", API_KEY], id="login"),
+        ],
+    )
+    def test_first_run_prints_the_notice_and_sends_nothing(self, posts, first_command):
+        result = runner.invoke(app, first_command)
+
+        assert telemetry.NOTICE in result.stderr
+        assert telemetry.FIRST_RUN_NOTE in result.stderr
+        assert posts() == []
+        assert _state()["install_id"]
+
+    def test_first_version_keeps_stdout_to_the_version(self, posts):
         result = runner.invoke(app, ["--version"])
 
         assert result.exit_code == 0
         # The curl installer reads the version from stdout; the notice must not touch it.
         assert result.stdout == f"/// hydradb-cli {__version__}\n"
-        assert telemetry.NOTICE in result.stderr
-        install_id = _state()["install_id"]
-        assert _events(posts()) == [{"event": "cli_installed", "distinct_id": install_id, "properties": _properties()}]
 
-    def test_later_runs_send_no_install_and_show_no_notice(self, posts):
+    def test_the_next_command_sends_cli_installed_once_with_its_events(self, posts):
         runner.invoke(app, ["--version"])
-        again = runner.invoke(app, ["--version"])
+        again = runner.invoke(app, ["list", "--bogus"])
+        third = runner.invoke(app, ["list", "--bogus"])
 
-        assert telemetry.NOTICE not in again.stderr
-        assert [e["event"] for e in _events(posts())] == ["cli_installed"]
+        assert telemetry.NOTICE not in again.stderr and telemetry.NOTICE not in third.stderr
+        install_id = _state()["install_id"]
+        assert _events(posts()) == [
+            {"event": "cli_installed", "distinct_id": install_id, "properties": _properties()},
+            {
+                "event": "cli_command_failed",
+                "distinct_id": install_id,
+                "properties": _properties(command="list", error_class="usage_error"),
+            },
+            {
+                "event": "cli_command_failed",
+                "distinct_id": install_id,
+                "properties": _properties(command="list", error_class="usage_error"),
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            pytest.param(["--version"], id="version"),
+            pytest.param(["-v"], id="v"),
+            pytest.param(["--help"], id="help"),
+            pytest.param([], id="no-args"),
+            pytest.param(["database", "create", "--help"], id="command-help"),
+            pytest.param(["--version", "list"], id="version-before-a-command"),
+            pytest.param(["-o", "json", "list", "--help"], id="help-after-a-root-option"),
+        ],
+    )
+    def test_version_and_help_never_send(self, posts, args):
+        runner.invoke(app, ["--version"])
+        result = runner.invoke(app, args)
+
+        assert telemetry.NOTICE not in result.stderr
+        assert posts() == []
+        assert (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
+
+    def test_help_as_an_option_value_is_a_real_command(self, posts):
+        runner.invoke(app, ["--version"])
+        result = runner.invoke(app, ["login", "--api-key", "--help"])
+
+        assert result.exit_code == 0
+        assert [e["event"] for e in _events(posts())] == ["cli_installed", "cli_logged_in"]
+
+    def test_the_notice_is_shown_before_the_install_id_exists(self, posts, monkeypatch):
+        # A command finding an install id may send at once, so the notice must come first.
+        order: list[str] = []
+        real_notice, real_create = telemetry._show_notice, telemetry._create_install_id
+        monkeypatch.setattr(telemetry, "_show_notice", lambda: (order.append("notice"), real_notice()))
+        monkeypatch.setattr(telemetry, "_create_install_id", lambda: (order.append("install_id"), real_create())[1])
+
+        runner.invoke(app, ["--version"])
+
+        assert order == ["notice", "install_id"]
+        assert (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
+
+    def test_an_install_from_an_older_version_does_not_count_again(self, posts):
+        # An older CLI created the install id and sent cli_installed on its first run.
+        hydradb_cli.config.CONFIG_DIR.mkdir(parents=True)
+        install_id = str(uuid.uuid4())
+        (hydradb_cli.config.CONFIG_DIR / "telemetry.json").write_text(json.dumps({"install_id": install_id}))
+
+        result = runner.invoke(app, ["list", "--bogus"])
+
+        assert telemetry.NOTICE not in result.stderr
+        assert [e["event"] for e in _events(posts())] == ["cli_command_failed"]
+
+    @pytest.mark.parametrize(
+        "opt_out",
+        [
+            pytest.param(["telemetry", "disable"], id="telemetry-disable"),
+            pytest.param("HYDRADB_TELEMETRY", id="env"),
+            pytest.param("DO_NOT_TRACK", id="do-not-track"),
+        ],
+    )
+    def test_opting_out_after_the_notice_sends_nothing_ever(self, posts, monkeypatch, opt_out):
+        first = runner.invoke(app, ["--version"])
+        assert telemetry.NOTICE in first.stderr
+        if isinstance(opt_out, list):
+            assert runner.invoke(app, opt_out).exit_code == 0
+        else:
+            monkeypatch.setenv(opt_out, "0" if opt_out == "HYDRADB_TELEMETRY" else "1")
+
+        runner.invoke(app, ["login", "--api-key", API_KEY])
+        runner.invoke(app, ["list", "--bogus"])
+
+        assert posts() == []
 
     def test_telemetry_disable_as_the_first_command_sends_nothing(self, posts):
         result = runner.invoke(app, ["telemetry", "disable"])
@@ -183,8 +282,9 @@ class TestOptOut:
         runner.invoke(app, ["telemetry", "disable"])
         runner.invoke(app, ["telemetry", "enable"])
         runner.invoke(app, ["--version"])
+        runner.invoke(app, ["list", "--bogus"])
 
-        assert [e["event"] for e in _events(posts())] == ["cli_installed"]
+        assert [e["event"] for e in _events(posts())] == ["cli_installed", "cli_command_failed"]
 
     def test_enable_does_not_override_do_not_track(self, posts, monkeypatch):
         monkeypatch.setenv("DO_NOT_TRACK", "1")
@@ -282,10 +382,14 @@ class TestEvents:
         assert "customer text" not in json.dumps(calls)
 
     def test_a_chosen_exit_code_is_not_a_failure(self, posts):
+        _auth()
         runner.invoke(app, ["--version"])
-        result = runner.invoke(app, ["login", "--help"])
+        w = MagicMock()
+        w.databases.readiness.return_value = {"infra": {"ready_for_ingestion": False}}
+        with patch("hydradb_cli.commands._impl.get_wrapper", return_value=w):
+            result = runner.invoke(app, ["database", "readiness"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 3
         assert [e["event"] for e in _events(posts())] == ["cli_installed"]
 
     @pytest.mark.parametrize(
@@ -298,6 +402,7 @@ class TestEvents:
     def test_app_env_follows_the_api_the_cli_talks_to(self, posts, monkeypatch, base_url, app_env):
         monkeypatch.setenv("HYDRADB_BASE_URL", base_url)
         runner.invoke(app, ["--version"])
+        runner.invoke(app, ["list", "--bogus"])
 
         assert _events(posts())[0]["properties"]["app_env"] == app_env
 
@@ -336,10 +441,11 @@ class TestEvents:
             return real_create()
 
         monkeypatch.setattr(telemetry, "_create_install_id", other_run_wins)
-        result = runner.invoke(app, ["--version"])
+        runner.invoke(app, ["--version"])
 
-        assert telemetry.NOTICE not in result.stderr
+        # The losing run sends nothing and makes no marker: only the winner's marker counts the install.
         assert posts() == []
+        assert not (hydradb_cli.config.CONFIG_DIR / "telemetry-install-pending").exists()
 
 
 class TestNeverBlocks:
@@ -427,10 +533,10 @@ class TestApiRequests:
         runner.invoke(app, ["list", "--bogus"])
 
         assert result.exit_code == 0
+        # The first run (the login) shows the notice and sends nothing; the workspace is kept for later events.
         events = _events(posts())
-        assert [e["event"] for e in events] == ["cli_installed", "cli_logged_in", "cli_command_failed"]
-        assert events[1]["properties"]["validation"] == "valid"
-        for event in events[1:]:
+        assert [e["event"] for e in events] == ["cli_installed", "cli_command_failed"]
+        for event in events:
             assert event["properties"]["workspace_id"] == "ws_abc123"
             assert event["properties"]["$groups"] == {"workspace": "ws_abc123"}
 

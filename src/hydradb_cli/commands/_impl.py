@@ -696,7 +696,9 @@ def _api_error_message(e: HydraDBClientError) -> str:
 
 
 # Errors that would fail every file the same way: stop instead of repeating them.
-_FATAL_UPLOAD_STATUSES = {0, 401, 403, 429}
+# 402 is a billing refusal (PLAN_LIMITED, DAILY_*, FREE_PLAN_DEPRECATED): the
+# whole workspace is refused, so sending each file again alone never helps.
+_FATAL_UPLOAD_STATUSES = {0, 401, 402, 403, 429}
 
 # Files are sent several to a request (OSS-162). The API takes up to 1000 items
 # and 50 MiB per file in one request, and caps the whole multipart body at

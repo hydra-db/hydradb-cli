@@ -130,6 +130,15 @@ def command_path(args: list[str], root: Any, ctx: Any) -> list[str]:
     return path
 
 
+def _is_help_exit(exc: Exception) -> bool:
+    """True for the exit a command's ``--help`` raises: ``Exit`` with code 0.
+
+    A command that runs returns normally, or fails with a nonzero code; only
+    an eager option (``--help``, ``--version``) ends a run with ``Exit(0)``.
+    """
+    return isinstance(exc, typer.Exit) and getattr(exc, "exit_code", None) == 0
+
+
 def _failure_class(exc: Exception) -> dict[str, Any] | None:
     """Telemetry's account of why a command stopped, or ``None`` when it did not fail.
 
@@ -156,20 +165,23 @@ class _OutputAnywhereGroup(TyperGroup):
             telemetry.on_start(ctx.meta["hydradb.command"])
         try:
             return super().parse_args(ctx, args)
-        except Exception:  # --version exits here, before invoke
-            telemetry.finish()
+        except Exception:  # --version, the root --help and root usage errors exit here, before invoke
+            telemetry.finish(informational=True)
             raise
 
     def invoke(self, ctx):  # type: ignore[no-untyped-def]
+        informational = False
         try:
             return super().invoke(ctx)
         except Exception as exc:
+            # A clean exit raised before the command body ran: a command's --help.
+            informational = _is_help_exit(exc)
             failure = _failure_class(exc)
             if failure is not None:
                 telemetry.command_failed(ctx.meta.get("hydradb.command", []), **failure)
             raise
         finally:
-            telemetry.finish()
+            telemetry.finish(informational=informational)
 
 
 app = typer.Typer(

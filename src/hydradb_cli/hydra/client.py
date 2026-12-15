@@ -106,7 +106,9 @@ def _read_body(response: httpx.Response) -> Any:
             ) from None
         body = response.text or None
     if response.is_error:
-        raise HydraDBClientError(response.status_code, _stringify_body(body), request_id_from(response.headers, body))
+        raise HydraDBClientError.from_body(
+            response.status_code, body, request_id_from(response.headers, body), _stringify_body(body)
+        )
     return body
 
 

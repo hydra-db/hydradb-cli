@@ -1,9 +1,14 @@
 """Opt-out usage telemetry for what never reaches the API (ENG-6009).
 
 The API sees every request, and each one names the CLI in ``X-HydraDB-Client``.
-So the CLI itself reports only local events: the first run after install
+So the CLI itself reports only local events: a new install
 (``cli_installed``), ``login`` (``cli_logged_in``) and a failed command
 (``cli_command_failed``, with a bounded error class).
+
+The notice comes first. The first run prints it and sends nothing, so the user
+can turn telemetry off before any event leaves the machine. ``cli_installed``
+goes with the first event of a later command. ``--version`` and ``--help``
+never send.
 
 An event carries a random install id, the CLI and Python versions, the OS, and
 the workspace id the API named for the saved key, if it named one. Never an
@@ -57,6 +62,7 @@ NOTICE = (
     "OS and a random install id. It never sends arguments, content, error messages, API keys or emails.\n"
     "Turn it off with 'hydradb telemetry disable', HYDRADB_TELEMETRY=0 or DO_NOT_TRACK=1."
 )
+FIRST_RUN_NOTE = "This run sent nothing. Events start with your next command."
 
 # A workspace id is a short slug; a header value of any other shape is not one.
 _WORKSPACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -147,6 +153,9 @@ def sanitize(properties: dict[str, Any]) -> dict[str, Any]:
 # that runs during `telemetry disable` cannot write the old choice back.
 #
 #   telemetry.json          {"install_id": ...}, created once, never rewritten
+#   telemetry-install-pending  made by the first run after it showed the
+#                           notice; removed by the later command that sends
+#                           cli_installed
 #   telemetry-disabled      present after `hydradb telemetry disable`
 #   telemetry-account.json  {"workspace_id": ..., "binding": ...}, the API's
 #                           answer for one key at one API origin
@@ -158,6 +167,10 @@ def _install_file():
 
 def _disabled_file():
     return config.CONFIG_DIR / "telemetry-disabled"
+
+
+def _pending_file():
+    return config.CONFIG_DIR / "telemetry-install-pending"
 
 
 def _account_file():
@@ -208,6 +221,15 @@ def _create_install_id() -> str | None:
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps({"install_id": install_id}, indent=2) + "\n")
     return install_id
+
+
+def _claim_pending_install() -> bool:
+    """True for the one run that removes the pending-install marker, and so sends ``cli_installed``."""
+    try:
+        _pending_file().unlink()
+    except OSError:
+        return False
+    return True
 
 
 def disabled_reason() -> str | None:
@@ -284,13 +306,25 @@ def capture(event: str, properties: dict[str, Any] | None = None) -> None:
         _queue.append((event, dict(properties or {}), str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
 
 
-def finish() -> None:
+def _show_notice() -> None:
+    print(f"{NOTICE}\n{FIRST_RUN_NOTE}", file=sys.stderr)
+
+
+def finish(*, informational: bool = False) -> None:
     """At the end of a command: send its events in the background, or drop them when telemetry is off.
 
-    The first run with telemetry on creates the install id, prints the notice
-    and adds ``cli_installed``. ``hydradb telemetry ...`` never counts as the
-    first run, so a user can turn it off before anything is sent. When the
-    install id cannot be saved nothing is sent, or every run would count as an
+    The first run with telemetry on prints the notice, then creates the
+    install id, then the pending-install marker, and sends nothing: the user
+    sees the notice, and the off switch, before any event is sent. Because the
+    notice comes before the install id, a command that finds an install id
+    knows the notice was shown. Only the run that creates the install id makes
+    the marker, so concurrent first runs count one install.
+    ``hydradb telemetry ...`` never counts as the first run.
+
+    ``informational`` is true when the run only showed the version or help:
+    it sends nothing. A later command that is not informational removes the
+    marker and sends ``cli_installed`` with its own events. When the install
+    id cannot be saved nothing is sent, or every run would count as an
     install. Runs once per command; later calls do nothing.
     """
     global _command, _unsaved_account
@@ -300,21 +334,25 @@ def finish() -> None:
     with contextlib.suppress(Exception):  # telemetry never affects the command
         if command is None or disabled_reason():
             return
-        events: list[tuple[str, dict[str, Any], str, str]] = []
         install_id = _install_id()
         if install_id is None:
             if command[:1] == ["telemetry"]:
                 return
-            install_id = _create_install_id()
-            if install_id is None:  # another first run created it, and counts the install
-                install_id = _install_id()
-            else:
-                print(NOTICE, file=sys.stderr)
-                events.append(("cli_installed", {}, str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
-        if not install_id:
+            config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)  # an unwritable state shows no notice
+            _show_notice()
+            if _create_install_id() is None:  # another first run created it, and makes the marker
+                return
+            _pending_file().touch()
+            if unsaved:
+                _save_account(*unsaved)
             return
         if unsaved:
             _save_account(*unsaved)
+        if informational:
+            return
+        events: list[tuple[str, dict[str, Any], str, str]] = []
+        if _claim_pending_install():
+            events.append(("cli_installed", {}, str(uuid.uuid4()), datetime.now(timezone.utc).isoformat()))
         events.extend(held)
         if not events:
             return

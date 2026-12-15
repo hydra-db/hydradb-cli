@@ -120,10 +120,10 @@ On Debian and Ubuntu, `~/.profile` adds `~/.local/bin` when it exists, so a new 
 
 #### Install a specific version
 
-Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.2.0` or `v0.2.0`):
+Set the variable for `bash`, not for `curl`. A leading `v` is accepted (`0.2.5` or `v0.2.5`):
 
 ```bash
-curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.2.0 bash
+curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_VERSION=0.2.5 bash
 ```
 
 Force reinstall:
@@ -135,8 +135,10 @@ curl -fsSL https://cli.hydradb.com/install | HYDRADB_CLI_FORCE=1 bash
 ### From a GitHub release
 
 ```bash
-pipx install https://github.com/hydra-db/hydradb-cli/releases/download/v0.2.0/hydradb_cli-0.2.0-py3-none-any.whl
+pipx install https://github.com/hydra-db/hydradb-cli/releases/download/v0.2.5/hydradb_cli-0.2.5-py3-none-any.whl
 ```
+
+This is the latest release, 0.2.5. For a newer one, see [Releases](https://github.com/hydra-db/hydradb-cli/releases/latest).
 
 > **Note:** PyPI releases are paused. `pip install hydradb-cli` still resolves the older `0.1.0`, so use
 > the curl installer or the release wheel above to get the current version.
@@ -159,7 +161,7 @@ pip install -e ".[dev]"
 
 ```bash
 hydradb --version
-# /// hydradb-cli 0.2.0
+# /// hydradb-cli 0.2.5
 ```
 
 If your shell cannot find `hydradb`, see [Linux `PATH`](#linux-path) or [macOS](#macos).
@@ -470,9 +472,10 @@ hydradb --output json subgraph source_abc123 | jq '.sources[].source_id'
 hydradb verify source_abc123
 ```
 
-Without `--kind`, the API returns knowledge sources only. To list memories, pass
-`--kind memory`. In `--output json`, knowledge sources are in `sources` and memories are in
-`user_memories`.
+Without `--kind` (or with `--kind all`), `list` returns knowledge sources and memories
+together. `--kind memory` returns only memories, and `--kind knowledge` returns only knowledge
+sources. In `--output json`, the items are in `sources`, and each item's `type` tells its kind
+(`memory`, `document`, ...). With `--kind memory`, the memories are in `user_memories`.
 
 ---
 
@@ -782,9 +785,11 @@ Release builds send a few anonymous usage events to HydraDB's PostHog project, f
 
 | Event | When |
 |-------|------|
-| `cli_installed` | The first run on a machine. It also prints a one-time notice to stderr. |
+| `cli_installed` | A new install. It is never sent on the first run: it goes with the first later command that is not `--version` or `--help`. |
 | `cli_logged_in` | `hydradb login` saved credentials, and whether the key was checked against the API. |
 | `cli_command_failed` | A command failed: the command name (for example `database create`) and an error class such as `usage_error`, `missing_api_key`, `network_error`, `api_error` with its HTTP status, or the exception type of a crash. |
+
+The first run on a machine prints a one-time notice to stderr and sends nothing. So you see the notice, and how to turn telemetry off, before any event is sent. `hydradb --version` and `--help` never send events, and the installer's own `--version` check runs with telemetry off.
 
 Every event carries a random install id kept in `~/.hydradb/telemetry.json`, the CLI and Python versions, the OS, whether it ran in CI, and the workspace id when the API has named it for your key. Events never contain arguments, content, error messages, API keys or emails. A source or editable install sends nothing, and neither does a CLI pointed at a customer-hosted HydraDB.
 
