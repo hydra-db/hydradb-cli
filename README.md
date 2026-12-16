@@ -1,6 +1,6 @@
 # HydraDB CLI
 
-Command-line interface for [HydraDB](https://hydradb.com) — manage memories, recall knowledge, and run ingestion directly from the terminal.
+Command-line interface for [HydraDB](https://hydradb.com?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — manage memories, recall knowledge, and run ingestion directly from the terminal.
 
 ## Set up with a coding agent
 
@@ -534,7 +534,7 @@ hydradb database delete old-database --yes
 
 ### graph (Cypher / BYOG)
 
-**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/graph-collections-byog)).
+**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/bring-your-own-graph?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli)).
 
 This is a **separate store** from memories and knowledge, and nothing crosses between them: `hydradb query` cannot see graph data, and `hydradb graph query` cannot see memories. Each collection is an independent graph; a query sees exactly one and never another's data.
 
@@ -638,7 +638,7 @@ are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $li
 
 ### connectors
 
-Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
+Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
 
 The lifecycle is **create → discover → configure → sync**.
 
@@ -829,7 +829,7 @@ make test        # runs all tests
 
 ## Documentation
 
-Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli).
+Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli).
 
 ---
 
