@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **No API key now prints a setup choice, hosted first.** Any command that needs a key, and `doctor` without a key, print two options with exact commands: hosted HydraDB (get a key at https://dashboard.hydradb.com/keys, then `hydradb login --api-key <key>`), or free local dev mode with SelfGraph (`pip install "selfgraph[mcp]" && selfgraph install`). `doctor -o json` adds the same text as `next_steps`. Nothing changes when a key is set.
+- **No API key now prints a setup choice, hosted first.** Any command that needs a key, and `doctor` without a key, print two options with exact commands: hosted HydraDB (with no account, `npx -y @hydradb/setup@latest init -y --agent generic --claimable` makes a claimable database; with an account, get a key at https://dashboard.hydradb.com/keys; then `hydradb login --api-key <key> --database <database>`, because the CLI does not read the env file that setup writes), or free local dev mode with SelfGraph (`pip install "selfgraph[mcp]" && selfgraph install`). `doctor -o json` adds the same text as `next_steps`. Nothing changes when a key is set.
 
 ### Fixed
 

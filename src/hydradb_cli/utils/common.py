@@ -27,31 +27,24 @@ def mask_api_key(key: str) -> str:
     return "***"
 
 
-# The no-sign-up hosted database is not live yet. When it ships, set this to its command
-# (one line) and it is printed as the first hosted step.
-HOSTED_INSTANT_SETUP: str | None = None
-
-
 def no_api_key_message() -> str:
     """The setup choice printed when no API key is configured: hosted first, then local.
 
     Plain lines with exact commands, so an agent can finish setup without the docs. The
     same two options are printed by the HydraDB MCP server and the coding-agent plugins.
+    The setup tool writes the key to the project's env file, which this CLI does not read,
+    so the last hosted line says how to give both values to the CLI.
     """
-    hosted = ["1. Hosted HydraDB (recommended):"]
-    if HOSTED_INSTANT_SETUP:
-        hosted.append(f"   Start now, no sign-up: {HOSTED_INSTANT_SETUP}")
-    hosted += [
-        "   Get an API key: https://dashboard.hydradb.com/keys",
-        "   Then run: hydradb login --api-key <key>",
-    ]
     return "\n".join(
         [
             "No API key configured. Choose one option:",
-            *hosted,
+            "1. Hosted HydraDB (recommended):",
+            "   No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
+            "   With an account: get an API key at https://dashboard.hydradb.com/keys",
+            "   Then run: hydradb login --api-key <key> --database <database>"
+            " (no account: copy both from the env file that setup wrote)",
             "2. Local dev mode (free, no account):",
             '   pip install "selfgraph[mcp]" && selfgraph install',
-            "   A later release adds a command to move local data to hosted.",
         ]
     )
 

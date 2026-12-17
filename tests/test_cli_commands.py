@@ -1946,14 +1946,18 @@ class TestNoApiKeyChoice:
     """No API key: print hosted first, then local dev mode, with exact commands."""
 
     HOSTED = "1. Hosted HydraDB (recommended):"
-    KEY_URL = "Get an API key: https://dashboard.hydradb.com/keys"
-    LOGIN = "Then run: hydradb login --api-key <key>"
+    CLAIMABLE = "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable"
+    KEY_URL = "With an account: get an API key at https://dashboard.hydradb.com/keys"
+    LOGIN = (
+        "Then run: hydradb login --api-key <key> --database <database>"
+        " (no account: copy both from the env file that setup wrote)"
+    )
     LOCAL = "2. Local dev mode (free, no account):"
     SELFGRAPH = 'pip install "selfgraph[mcp]" && selfgraph install'
 
     def _assert_choice(self, text: str) -> None:
         lines = [line.strip() for line in _ANSI_RE.sub("", text).splitlines()]
-        order = [self.HOSTED, self.KEY_URL, self.LOGIN, self.LOCAL, self.SELFGRAPH]
+        order = [self.HOSTED, self.CLAIMABLE, self.KEY_URL, self.LOGIN, self.LOCAL, self.SELFGRAPH]
         for want in order:
             assert want in lines, f"missing line {want!r} in:\n{text}"
         assert [lines.index(want) for want in order] == sorted(lines.index(want) for want in order)
@@ -1999,10 +2003,9 @@ class TestNoApiKeyChoice:
         assert self.HOSTED not in human.output
         assert "next_steps" not in json.loads(machine.stdout)
 
-    def test_instant_hosted_setup_is_the_first_hosted_step_once_set(self, monkeypatch):
-        monkeypatch.setattr("hydradb_cli.utils.common.HOSTED_INSTANT_SETUP", "hydradb claim")
-        lines = hydradb_cli.utils.common.no_api_key_message().splitlines()
-        assert lines[lines.index(self.HOSTED) + 1] == "   Start now, no sign-up: hydradb claim"
+    def test_the_message_names_no_later_migration_command(self):
+        text = hydradb_cli.utils.common.no_api_key_message()
+        assert "A later release" not in text
 
 
 class TestDoctor:
