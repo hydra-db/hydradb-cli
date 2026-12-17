@@ -1250,6 +1250,14 @@ def do_delete(
     # request id; the wrapper keeps it from the envelope.
     request_id = getattr(wrapper, "last_request_id", None)
     request_id = request_id if isinstance(request_id, str) else None
+
+    # Every check below reads the answer as evidence. A non-dict answer proves
+    # nothing, and `_unwrap` passes a null envelope through as {}.
+    if not isinstance(result, dict):
+        print_error(
+            "HydraDB did not confirm the delete. Nothing is confirmed deleted; check with `hydradb list`.",
+            request_id=request_id,
+        )
     if result.get("success") is False:
         other = "knowledge" if kind == "memory" else "memory"
         print_error(
@@ -1268,7 +1276,19 @@ def do_delete(
     else:
         missed = []
         count = result.get("deleted_count")
-        deleted = count if isinstance(count, int) else len(clean_ids)
+        deleted = count if isinstance(count, int) else None
+
+    if deleted is None:
+        # `success: true` is the API's whole answer: confirm it, but do not
+        # invent a count from the ids that were sent.
+        if result.get("success") is not True:
+            print_error(
+                "HydraDB did not confirm the delete. Nothing is confirmed deleted; check with `hydradb list`.",
+                request_id=request_id,
+            )
+        print_result(result, lambda r: "[green]✓[/green] Delete confirmed; the API did not report a count.")
+        return
+
     # Without per-id results a short count is still a partial delete.
     partial = bool(missed) or deleted < len(clean_ids)
 
@@ -1519,7 +1539,49 @@ def do_database_delete(database: str) -> None:
         print_error("Database ID cannot be empty.")
     wrapper = get_wrapper()
     result = _execute("Deleting database...", lambda: wrapper.databases.delete(database=database))
-    print_result(result, lambda r: f"[green]✓[/green] Database [bold]{database}[/bold] deleted.")
+
+    # A 2xx does not confirm a drop: `_unwrap` turns a null data payload into {}
+    # and an unparseable 2xx body passes through as-is. Only an explicit answer
+    # is reported as a deletion.
+    if not isinstance(result, dict) or not result or result.get("success") is False or result.get("error") is not None:
+        print_error(
+            f"HydraDB did not confirm the delete of database '{database}'. "
+            "Nothing is confirmed deleted; check with `hydradb database list`."
+        )
+
+    status = result.get("status")
+    normalized_status = status.strip().lower() if isinstance(status, str) else ""
+    scheduled = normalized_status == "deletion_scheduled"
+    completed = normalized_status in {"deleted", "dropped", "done", "completed"}
+    if normalized_status and not (scheduled or completed):
+        print_error(
+            f"HydraDB did not confirm the delete of database '{database}' "
+            f"(status: {status}); check with `hydradb database list`."
+        )
+    if not scheduled and not completed and result.get("success") is not True:
+        print_error(
+            f"HydraDB did not confirm the delete of database '{database}'. "
+            "Nothing is confirmed deleted; check with `hydradb database list`."
+        )
+
+    def fmt(r: dict):
+        # Deletion is asynchronous: the API schedules the cleanup and answers
+        # before it runs (202, status "deletion_scheduled"). Say that rather
+        # than claiming a completion we cannot observe, the way the collection
+        # delete does.
+        headline = (
+            f"Database [bold]{escape(database)}[/bold] scheduled for deletion."
+            if scheduled
+            else f"Database [bold]{escape(database)}[/bold] deleted."
+        )
+        lines = [f"[green]✓[/green] {headline}"]
+        if r.get("message"):
+            lines.append(f"[dim]{escape(str(r['message']))}[/dim]")
+        if scheduled:
+            lines.append("[dim]Cleanup runs in the background.[/dim]")
+        return "\n".join(lines)
+
+    print_result(result, fmt)
 
 
 def do_database_list() -> None:
