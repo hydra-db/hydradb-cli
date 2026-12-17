@@ -1,6 +1,16 @@
 # HydraDB CLI
 
-Command-line interface for [HydraDB](https://hydradb.com) — manage memories, recall knowledge, and run ingestion directly from the terminal.
+Command-line interface for [HydraDB](https://hydradb.com?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — manage memories, recall knowledge, and run ingestion directly from the terminal.
+
+## Set up with a coding agent
+
+The fastest way to set up HydraDB, with no account or API key first. Tell Claude Code, Codex, Cursor or another coding agent:
+
+```text
+Set up HydraDB in this project by following https://docs.hydradb.com/get-started/prompt.md
+```
+
+Or run the setup tool yourself with `npx -y @hydradb/setup@latest init --agent claude-code` (or `codex`, `cursor`, `vscode`, `gemini`, `generic`). It creates a database and a key for the project, and connects your agent. Sign in to your HydraDB account, or start without one on a claimable database and claim it later to keep it. The setup tool (`@hydradb/setup`) is separate from this CLI (`hydradb`), which is for working with your data from the terminal.
 
 ---
 
@@ -39,7 +49,7 @@ Command-line interface for [HydraDB](https://hydradb.com) — manage memories, r
 |-------------|---------|
 | **Python**  | 3.10 or higher |
 | **pipx** (recommended) | Optional. The curl installer uses it when it is on your `PATH` |
-| **HydraDB API Key** | Obtain from your HydraDB dashboard |
+| **HydraDB API Key** | From the [HydraDB dashboard](https://dashboard.hydradb.com/keys), or [without an account](#no-account-yet) |
 | **Database** | Required for most API operations |
 | **Network access** | Must be able to reach `https://api.hydradb.com` (or your custom base URL) |
 
@@ -193,6 +203,19 @@ The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not re
 ---
 
 ## Authentication
+
+### No account yet?
+
+Run this in your project's folder:
+
+```bash
+npx -y @hydradb/setup@latest init -y --agent generic --claimable
+```
+
+It creates a claimable database and writes `HYDRADB_API_KEY` and `HYDRADB_DATABASE` to the project's env file. Use
+those two values below. Claim the database later to keep it.
+
+### With a key
 
 Before using any data commands you need to provide your API key and database. There are two ways to do this:
 
@@ -524,7 +547,7 @@ hydradb database delete old-database --yes
 
 ### graph (Cypher / BYOG)
 
-**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/graph-collections-byog)).
+**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/bring-your-own-graph?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli)).
 
 This is a **separate store** from memories and knowledge, and nothing crosses between them: `hydradb query` cannot see graph data, and `hydradb graph query` cannot see memories. Each collection is an independent graph; a query sees exactly one and never another's data.
 
@@ -628,7 +651,7 @@ are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $li
 
 ### connectors
 
-Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
+Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
 
 The lifecycle is **create → discover → configure → sync**.
 
@@ -819,7 +842,7 @@ make test        # runs all tests
 
 ## Documentation
 
-Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli).
+Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli).
 
 ---
 
