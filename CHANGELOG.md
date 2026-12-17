@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`database list` names the workspace.** The list comes from the workspace of your API key. The dashboard can be on another workspace of the same account, so the two lists could differ and nothing said why. The title now reads `Found 4 database(s) in workspace <name>` (the workspace id when the API sends no name), and an empty list says `No databases found in workspace <name>.` The `-o json` output carries the API's `workspace` object (`id`, `name`). With an API that does not send it, the output is as before. The title also moved onto the panel, so it no longer wraps to the width of the table.
+
 ### Fixed
 
 - **Billing refusals print one plain line.** When the API refuses with HTTP 402 `PLAN_LIMITED`, the CLI prints `Your HydraDB workspace is read-only until you add a plan: <upgrade_url>`. For `DAILY_LIMIT` or `DAILY_READ_LIMIT` it prints `Daily <counter> limit reached (<used>/<limit>); resets at <resets_at>`. Both exit 1. A file upload refused with any 402 now stops at once. Before, it sent each file of the batch again on its own, and every resend was refused the same way.
