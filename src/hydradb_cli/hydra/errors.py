@@ -112,6 +112,8 @@ def billing_message(e: HydraDBClientError) -> str | None:
     if e.status_code != 402:
         return None
     fields = e.error_fields
+    if fields.get("claimable") is True:
+        return e.detail
     if e.error_code == "PLAN_LIMITED":
         return f"Your HydraDB workspace is read-only until you add a plan: {fields.get('upgrade_url') or DEFAULT_UPGRADE_URL}"
     if e.error_code in DAILY_LIMIT_CODES:
