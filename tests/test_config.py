@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 
 import pytest
 import typer
@@ -24,7 +25,7 @@ from hydradb_cli.config import (
     get_tenant_id,
     save_config,
 )
-from hydradb_cli.utils.common import get_timeout_seconds
+from hydradb_cli.utils.common import get_timeout_seconds, mask_api_key
 
 
 @pytest.fixture(autouse=True)
@@ -83,9 +84,112 @@ class TestSaveAndReadConfig:
         assert get_api_key() == "key1"
         assert get_tenant_id() == "t1"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
     def test_config_file_permissions(self, clean_config):
         save_config(api_key="secret")
         assert oct(clean_config.stat().st_mode)[-3:] == "600"
+
+
+class TestAtomicConfigWrite:
+    """A save must never truncate the config or write through a planted path.
+
+    The file holds the API key, so a half-written config loses credentials and a
+    world-readable temp file leaks them.
+    """
+
+    def test_a_successful_save_leaves_no_temp_file(self, clean_config):
+        save_config(api_key="secret")
+        assert json.loads(clean_config.read_text())["api_key"] == "secret"
+        assert [p.name for p in clean_config.parent.iterdir()] == ["config.json"]
+
+    def test_a_failed_replace_keeps_the_old_bytes_and_removes_the_temp_file(self, clean_config, monkeypatch):
+        original = b'{"api_key": "sk-old", "database": "db"}\n'
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_bytes(original)
+        seen = {}
+
+        def boom(src, dst):
+            seen["src"] = str(src)
+            raise OSError("disk full")
+
+        monkeypatch.setattr(os, "replace", boom)
+        with pytest.raises(OSError):
+            save_config(api_key="sk-new")
+
+        assert clean_config.read_bytes() == original
+        assert get_api_key() == "sk-old"
+        assert list(clean_config.parent.glob(".config.*.tmp")) == []
+        # The temp file was somewhere else entirely, not at a predictable name.
+        assert seen["src"] != str(clean_config)
+
+    def test_a_file_at_the_old_predictable_temp_name_is_never_reused(self, clean_config):
+        """The temp name used to be ``config.json.<pid>.tmp``.
+
+        Anyone able to write in the config directory could leave a file (or a
+        symlink) at that name and have the CLI truncate it and move it over the
+        real config.
+        """
+        save_config(api_key="sk-old")
+        stale = clean_config.with_name(f"{clean_config.name}.{os.getpid()}.tmp")
+        stale.write_text("untouched")
+
+        save_config(api_key="sk-new")
+
+        assert stale.read_text() == "untouched"
+        assert get_api_key() == "sk-new"
+
+    def test_a_symlink_in_the_config_dir_is_never_written_through(self, clean_config, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("original")
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        link = clean_config.parent / ".config.symlink.tmp"
+        try:
+            link.symlink_to(victim)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available on this platform")
+
+        save_config(api_key="sk-new")
+
+        assert victim.read_text() == "original"
+        assert get_api_key() == "sk-new"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+    def test_the_temp_file_is_0600_before_it_is_moved_into_place(self, clean_config, monkeypatch):
+        seen = {}
+
+        def inspect(src, dst):
+            seen["mode"] = oct(os.stat(src).st_mode)[-3:]
+            raise OSError("stop before the replace")
+
+        monkeypatch.setattr(os, "replace", inspect)
+        with pytest.raises(OSError):
+            save_config(api_key="sk-secret")
+
+        assert seen["mode"] == "600"
+
+
+class TestMaskApiKey:
+    """``mask_api_key`` is what stands between the key and a screenshot."""
+
+    @pytest.mark.parametrize("length", [1, 8, 12, 13, 15, 16, 20, 23, 24, 40, 64])
+    def test_never_reveals_most_of_the_key(self, length):
+        key = "".join(chr(65 + i % 26) for i in range(length))
+        masked = mask_api_key(key)
+        revealed = len(masked.replace("...", "").replace("*", ""))
+        assert revealed <= length // 2
+        assert key not in masked
+
+    @pytest.mark.parametrize("length", [1, 8, 12, 15])
+    def test_a_short_key_is_hidden_completely(self, length):
+        assert mask_api_key("k" * length) == "***"
+
+    def test_a_long_key_keeps_its_ends_and_hides_the_middle(self):
+        key = "sk-" + "a" * 40
+        masked = mask_api_key(key)
+        assert masked.startswith(key[:8])
+        assert masked.endswith(key[-4:])
+        assert "..." in masked
+        assert key[8:-4] not in masked
 
 
 class TestScopeKeyAliasing:
