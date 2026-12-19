@@ -3,15 +3,26 @@ name: Publish release artifacts
 on:
   release:
     types: [published]
+  # Sends the wheel and sdist already attached to a release to PyPI, without a
+  # rebuild, for a release whose PyPI upload failed:
+  #   gh workflow run publish.yml -f tag=v0.2.5
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose wheel and sdist go to PyPI, for example v0.2.5
+        required: true
 
-# contents: write is required to attach the built wheel and sdist to the release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish:
     name: publish
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    # contents: write is required to attach the built wheel and sdist to the release.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -94,19 +105,46 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" dist/* --clobber
 
-      # This step runs after the wheel is attached to the GitHub release, so the
-      # curl installer already works if PyPI fails. PyPI is not optional,
-      # though: `pip install hydradb-cli` and `pipx install hydradb-cli` read
-      # it, so a missing token or a refused upload fails the run. A skipped
-      # upload used to leave the run green while PyPI stayed on 0.1.0.
-      # PYPI_TOKEN is an organization secret.
-      - name: Publish to PyPI
+  # PyPI takes the files attached to the release, so PyPI and the curl
+  # installer serve the same bytes. This job runs after the release has its
+  # files, so the curl installer works even when PyPI refuses the upload.
+  # PyPI is not optional, though: `pip install hydradb-cli` and
+  # `pipx install hydradb-cli` read it, so a refused upload fails the run.
+  #
+  # Uploads use PyPI trusted publishing: PyPI accepts this repository's
+  # publish.yml in the `pypi` environment, and no token is stored anywhere.
+  # The publisher is set on https://pypi.org/manage/project/hydradb-cli/settings/publishing/
+  pypi:
+    name: pypi
+    needs: publish
+    # Runs after a successful `publish` job, or alone for workflow_dispatch.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/hydradb-cli/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the release's wheel and sdist
         env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          if [ -z "${TWINE_PASSWORD}" ]; then
-            echo "::error::The PYPI_TOKEN secret is unset or not visible to this repository; the wheel is on the GitHub release but not on PyPI."
-            exit 1
-          fi
-          twine upload --skip-existing dist/*
+          version="${TAG#v}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "hydradb_cli-${version}-py3-none-any.whl" \
+            --pattern "hydradb_cli-${version}.tar.gz"
+          for file in "hydradb_cli-${version}-py3-none-any.whl" "hydradb_cli-${version}.tar.gz"; do
+            if [ ! -f "dist/${file}" ]; then
+              echo "::error::Release ${TAG} has no ${file}."
+              exit 1
+            fi
+          done
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # A re-run after a partial upload finishes instead of failing.
+          skip-existing: true
