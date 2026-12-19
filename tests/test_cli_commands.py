@@ -1947,17 +1947,26 @@ class TestNoApiKeyChoice:
 
     HOSTED = "1. Hosted HydraDB (recommended):"
     CLAIMABLE = "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable"
+    THIRTY_DAYS = "The database is free for 30 days. Claim it to keep it."
     KEY_URL = "With an account: get an API key at https://dashboard.hydradb.com/keys"
     LOGIN = (
         "Then run: hydradb login --api-key <key> --database <database>"
         " (no account: copy both from the env file that setup wrote)"
     )
     LOCAL = "2. Local dev mode (free, no account):"
-    SELFGRAPH = 'pip install "selfgraph[mcp]" && selfgraph install'
+    SELFGRAPH = 'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
 
     def _assert_choice(self, text: str) -> None:
         lines = [line.strip() for line in _ANSI_RE.sub("", text).splitlines()]
-        order = [self.HOSTED, self.CLAIMABLE, self.KEY_URL, self.LOGIN, self.LOCAL, self.SELFGRAPH]
+        order = [
+            self.HOSTED,
+            self.CLAIMABLE,
+            self.THIRTY_DAYS,
+            self.KEY_URL,
+            self.LOGIN,
+            self.LOCAL,
+            self.SELFGRAPH,
+        ]
         for want in order:
             assert want in lines, f"missing line {want!r} in:\n{text}"
         assert [lines.index(want) for want in order] == sorted(lines.index(want) for want in order)

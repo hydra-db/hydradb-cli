@@ -40,11 +40,12 @@ def no_api_key_message() -> str:
             "No API key configured. Choose one option:",
             "1. Hosted HydraDB (recommended):",
             "   No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
+            "   The database is free for 30 days. Claim it to keep it.",
             "   With an account: get an API key at https://dashboard.hydradb.com/keys",
             "   Then run: hydradb login --api-key <key> --database <database>"
             " (no account: copy both from the env file that setup wrote)",
             "2. Local dev mode (free, no account):",
-            '   pip install "selfgraph[mcp]" && selfgraph install',
+            '   pip install "selfgraph[mcp,kuzu]" && selfgraph install',
         ]
     )
 
@@ -53,7 +54,7 @@ def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        # print_error escapes Rich markup, so "selfgraph[mcp]" prints as typed.
+        # print_error escapes Rich markup, so "selfgraph[mcp,kuzu]" prints as typed.
         print_error(no_api_key_message(), error_class="missing_api_key")
     return key  # type: ignore[return-value]
 
