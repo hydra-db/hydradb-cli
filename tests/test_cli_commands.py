@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 
 import hydradb_cli.config
 import hydradb_cli.output
+import hydradb_cli.utils.common
 from hydradb_cli.config import save_config
 from hydradb_cli.main import app
 
@@ -1939,6 +1940,81 @@ class TestDatabase:
         assert result.exit_code == 0
         assert w.databases.stats.called
         assert w.databases.readiness.called
+
+
+class TestNoApiKeyChoice:
+    """No API key: print hosted first, then local dev mode, with exact commands."""
+
+    HOSTED = "1. Hosted HydraDB (recommended):"
+    CLAIMABLE = "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable"
+    THIRTY_DAYS = "The database is free for 30 days. Claim it to keep it."
+    KEY_URL = "With an account: get an API key at https://dashboard.hydradb.com/keys"
+    LOGIN = (
+        "Then run: hydradb login --api-key <key> --database <database>"
+        " (no account: copy both from the env file that setup wrote)"
+    )
+    LOCAL = "2. Local dev mode (free, no account):"
+    SELFGRAPH = 'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
+
+    def _assert_choice(self, text: str) -> None:
+        lines = [line.strip() for line in _ANSI_RE.sub("", text).splitlines()]
+        order = [
+            self.HOSTED,
+            self.CLAIMABLE,
+            self.THIRTY_DAYS,
+            self.KEY_URL,
+            self.LOGIN,
+            self.LOCAL,
+            self.SELFGRAPH,
+        ]
+        for want in order:
+            assert want in lines, f"missing line {want!r} in:\n{text}"
+        assert [lines.index(want) for want in order] == sorted(lines.index(want) for want in order)
+
+    def test_a_command_without_a_key_prints_both_options(self):
+        result = runner.invoke(app, ["database", "list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "No API key configured" in result.stderr
+        self._assert_choice(result.stderr)
+
+    def test_json_error_carries_both_options(self):
+        result = runner.invoke(app, ["-o", "json", "database", "list"])
+        assert result.exit_code == 1
+        self._assert_choice(json.loads(result.stderr)["error"])
+
+    @pytest.mark.parametrize("argv", [["query", "hello"], ["list"], ["ingest", "--text", "hi"], ["verify", "abc"]])
+    def test_a_scoped_command_on_a_fresh_install_prints_both_options(self, argv):
+        human = runner.invoke(app, argv, env=_WIDE)
+        machine = runner.invoke(app, ["-o", "json", *argv])
+        assert human.exit_code == 1 and machine.exit_code == 1
+        self._assert_choice(human.stderr)
+        self._assert_choice(json.loads(machine.stderr)["error"])
+
+    def test_a_key_without_a_database_still_reports_the_database(self):
+        save_config(api_key="test-key-abcdef1234567890")
+        result = runner.invoke(app, ["list"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "No database specified" in result.stderr
+        assert self.HOSTED not in result.stderr
+
+    def test_doctor_without_a_key_prints_both_options_and_exits_zero(self):
+        human = runner.invoke(app, ["doctor"], env=_WIDE)
+        machine = runner.invoke(app, ["-o", "json", "doctor"])
+        assert human.exit_code == 0 and machine.exit_code == 0
+        self._assert_choice(human.stdout)
+        self._assert_choice(json.loads(machine.stdout)["next_steps"])
+
+    def test_doctor_with_a_key_does_not_print_the_choice(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.readiness": {}})):
+            human = runner.invoke(app, ["doctor"], env=_WIDE)
+            machine = runner.invoke(app, ["-o", "json", "doctor"])
+        assert self.HOSTED not in human.output
+        assert "next_steps" not in json.loads(machine.stdout)
+
+    def test_the_message_names_no_later_migration_command(self):
+        text = hydradb_cli.utils.common.no_api_key_message()
+        assert "A later release" not in text
 
 
 class TestDoctor:

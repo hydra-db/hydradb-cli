@@ -27,14 +27,35 @@ def mask_api_key(key: str) -> str:
     return "***"
 
 
+def no_api_key_message() -> str:
+    """The setup choice printed when no API key is configured: hosted first, then local.
+
+    Plain lines with exact commands, so an agent can finish setup without the docs. The
+    same two options are printed by the HydraDB MCP server and the coding-agent plugins.
+    The setup tool writes the key to the project's env file, which this CLI does not read,
+    so the last hosted line says how to give both values to the CLI.
+    """
+    return "\n".join(
+        [
+            "No API key configured. Choose one option:",
+            "1. Hosted HydraDB (recommended):",
+            "   No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
+            "   The database is free for 30 days. Claim it to keep it.",
+            "   With an account: get an API key at https://dashboard.hydradb.com/keys",
+            "   Then run: hydradb login --api-key <key> --database <database>"
+            " (no account: copy both from the env file that setup wrote)",
+            "2. Local dev mode (free, no account):",
+            '   pip install "selfgraph[mcp,kuzu]" && selfgraph install',
+        ]
+    )
+
+
 def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        print_error(
-            "No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.",
-            error_class="missing_api_key",
-        )
+        # print_error escapes Rich markup, so "selfgraph[mcp,kuzu]" prints as typed.
+        print_error(no_api_key_message(), error_class="missing_api_key")
     return key  # type: ignore[return-value]
 
 
@@ -42,6 +63,8 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
     """Get the database (tenant) scope from argument, config, or exit with error."""
     tid = tenant_id or get_database()
     if not tid or not tid.strip():
+        # A fresh install has neither: the missing key, with its setup choice, comes first.
+        require_api_key()
         print_error(
             "No database specified. Use --database or run 'hydradb config set database <id>'.",
             error_class="missing_database",

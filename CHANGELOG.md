@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **With no API key, the CLI prints a setup choice, hosted first.** Each command that needs a key prints two options with exact commands. `doctor` prints them too, and `doctor -o json` adds them as `next_steps`. Option 1 is hosted HydraDB. With no account, `npx -y @hydradb/setup@latest init -y --agent generic --claimable` makes a claimable database. The database is free for 30 days. Claim it to keep it. With an account, get a key at https://dashboard.hydradb.com/keys. Then run `hydradb login --api-key <key> --database <database>`, because the CLI does not read the env file that setup writes. Option 2 is local dev mode with SelfGraph (`pip install "selfgraph[mcp,kuzu]" && selfgraph install`). On a fresh install, `query`, `list`, `ingest` and `verify` print this choice before the database error. Nothing changes when a key is set.
+
 ### Fixed
 
 - **Billing refusals print one plain line.** When the API refuses with HTTP 402 `PLAN_LIMITED`, the CLI prints `Your HydraDB workspace is read-only until you add a plan: <upgrade_url>`. For `DAILY_LIMIT` or `DAILY_READ_LIMIT` it prints `Daily <counter> limit reached (<used>/<limit>); resets at <resets_at>`. Both exit 1. A file upload refused with any 402 now stops at once. Before, it sent each file of the batch again on its own, and every resend was refused the same way.
