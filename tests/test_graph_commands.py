@@ -749,6 +749,50 @@ def test_load_splits_a_group_only_when_the_full_request_is_over_the_cap(tmp_path
     assert [batch for _, batch in _sent(w)] == ([[wide[0]], [wide[1]], narrow] if over else [wide, narrow])
 
 
+@pytest.mark.parametrize(
+    "text", ["x" * 140_000, "\u00e9" * 23_000, "\U0001f600" * 12_000], ids=["ascii", "two-byte", "emoji"]
+)
+@pytest.mark.parametrize("ids", [[1, 2, 3, 4], [1, 2, 1, 1]], ids=["distinct", "repeated"])
+def test_load_refuses_a_file_chunk_over_the_cap_that_two_batches_share(tmp_path, ids, text):
+    """Grouping puts the last two rows in different batches, which must not hide that their file chunk is too large."""
+    rows = [{"ext_id": node, "age" if i == 1 else "bio": text if i != 1 else 5} for i, node in enumerate(ids)]
+    result, w = _load(tmp_path, rows, chunk=2)
+
+    assert result.exit_code == 1
+    assert "1 batch(es) exceed the 256 KiB request cap at --chunk 2. Nothing was loaded" in _text(result)
+    w.graph.query.assert_not_called()
+
+    # The advice in the message works, and each node still gets its rows in file order.
+    result, w = _load(tmp_path, rows, chunk=1)
+    assert result.exit_code == 0, result.output
+    sent = [row for _, batch in _sent(w) for row in batch]
+    assert [[row for row in sent if row["ext_id"] == node] for node in set(ids)] == [
+        [row for row in rows if row["ext_id"] == node] for node in set(ids)
+    ]
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_load_checks_the_exact_size_of_a_file_chunk_that_two_batches_share(tmp_path, over):
+    pair = [{"ext_id": 3, "bio": "x" * 1000}, {"ext_id": 4, "bio": ""}]
+    query = f"{_UPSERT}, n.bio = row.bio"
+    pair[1]["bio"] = "x" * (MAX_BODY_BYTES - _request_size(_wrapper(), query, pair) + over)
+    assert _request_size(_wrapper(), query, pair) == MAX_BODY_BYTES + over
+    first, narrow = {"ext_id": 1, "bio": "b"}, {"ext_id": 2, "age": 5}
+    result, w = _load(tmp_path, [first, narrow, *pair], chunk=2)
+
+    assert result.exit_code == over, result.output
+    assert [batch for _, batch in _sent(w)] == ([] if over else [[first, pair[0]], [pair[1]], [narrow]])
+
+
+def test_load_accepts_wide_rows_of_one_node_that_file_order_keeps_apart(tmp_path):
+    """These wide rows can never share a request, so their total size does not matter."""
+    rows = [{"ext_id": 1, "bio": "x" * 140_000}, {"ext_id": 1, "age": 5}, {"ext_id": 1, "bio": "y" * 140_000}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [batch for _, batch in _sent(w)] == [[row] for row in rows]
+
+
 @pytest.mark.parametrize("chunk", [1, 500])
 @pytest.mark.parametrize("text", ["x" * MAX_BODY_BYTES, "\u00e9" * MAX_BODY_BYTES], ids=["ascii", "two-byte"])
 def test_load_refuses_a_row_that_is_over_the_cap_alone_before_sending_any(tmp_path, text, chunk):

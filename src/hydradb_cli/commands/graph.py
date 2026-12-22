@@ -282,8 +282,8 @@ def _split_over_cap(batch: list[int], sizes: list[int], room: int, chunk: int) -
     """Split a batch that is over the request cap only because of the grouping.
 
     Grouping can put the wide rows of several file chunks in one batch. A cut
-    goes only between file chunks, so a file whose own chunks fit always loads,
-    and a file chunk that is too large alone is still refused.
+    goes only between file chunks, so a file whose own chunks fit always loads.
+    The caller refuses a file chunk that is too large alone.
     """
     parts: list[list[int]] = [[]]
     used = 0
@@ -429,35 +429,34 @@ def load(
         )
 
     wrapper = get_wrapper()
-
-    def request_size(cypher: str, batch: list[int]) -> int:
-        return body_size(
-            {
-                "database": database or wrapper.default_database or "",
-                "collection": collection or wrapper.default_graph_collection,
-                "query": cypher,
-                "params": {"rows": [rows[r] for r in batch]},
-            }
-        )
-
     separator = len(", ")
     sizes = [body_size(row) + separator for row in rows]
     # The node upsert shape HydraDB accepts: MERGE on the integer id with no
     # label, then set exactly one label and each property by name. HydraDB
     # refuses a label inside MERGE and `SET n += row`.
     batches: list[tuple[str, list[int]]] = []
+    oversized = 0
     for group in _group_by_fields(rows, key):
         assignments = "".join(f", n.{name} = row.{name}" for name in properties if name in rows[group[0]])
         cypher = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:{label}{assignments}"
+        empty_request = {
+            "database": database or wrapper.default_database or "",
+            "collection": collection or wrapper.default_graph_collection,
+            "query": cypher,
+            "params": {"rows": []},
+        }
         # The last row has no separator after it.
-        room = MAX_BODY_BYTES - request_size(cypher, []) + separator
+        room = MAX_BODY_BYTES - body_size(empty_request) + separator
+        # Check each file chunk before the group is cut into batches: a cut can
+        # go through a file chunk and hide that its rows are over the cap. When
+        # every file chunk fits, every batch below fits too.
+        oversized += sum(sum(sizes[i] for i in piece) > room for _, piece in groupby(group, key=lambda i: i // chunk))
         for i in range(0, len(group), chunk):
             batches += [(cypher, part) for part in _split_over_cap(group[i : i + chunk], sizes, room, chunk)]
 
-    oversized = [batch for cypher, batch in batches if request_size(cypher, batch) > MAX_BODY_BYTES]
     if oversized:
         print_error(
-            f"{len(oversized)} batch(es) exceed the {MAX_BODY_BYTES // 1024} KiB request cap at "
+            f"{oversized} batch(es) exceed the {MAX_BODY_BYTES // 1024} KiB request cap at "
             f"--chunk {chunk}. Nothing was loaded — re-run with a smaller --chunk."
         )
 
