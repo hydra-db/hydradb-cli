@@ -438,6 +438,49 @@ def test_load_sets_only_the_fields_that_a_row_has(tmp_path, reverse, chunk):
     assert "Loaded 2 row(s) as (:Person) in 2 batch(es)" in _text(result)
 
 
+def test_load_builds_each_query_from_its_own_fields_only(tmp_path):
+    """When every row has its own field, a scan of all the file's fields for each query is quadratic."""
+    lookups = 0
+
+    class Row(dict):
+        def __contains__(self, name):
+            nonlocal lookups
+            lookups += 1
+            return super().__contains__(name)
+
+    rows = [Row({"ext_id": i, f"f{i}": i}) for i in range(300)]
+    with patch("hydradb_cli.commands.graph.json.loads", return_value=rows):
+        result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert _sent(w) == [(f"{_UPSERT}, n.f{i} = row.f{i}", [row]) for i, row in enumerate(rows)]
+    assert lookups <= 5 * len(rows)
+
+
+@pytest.mark.parametrize("key", ["ext_id", "id"])
+def test_load_sets_the_fields_of_a_group_in_the_order_of_its_first_row(tmp_path, key):
+    """The `id` field is never set, and a custom key is stored as a property too."""
+    rows = [{key: 1, "a": 1}, {"c": 2, key: 2, "id": 2, "b": 2}, {"b": 3, "c": 3, key: 3}]
+    result, w = _load(tmp_path, rows, key=key)
+
+    assert result.exit_code == 0, result.output
+    start = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:Person"
+    stored_key = "" if key == "id" else ", n.ext_id = row.ext_id"
+    assert _sent(w) == [
+        (f"{start}{stored_key}, n.a = row.a", [rows[0]]),
+        (f"{start}, n.c = row.c{stored_key}, n.b = row.b", [rows[1], rows[2]]),
+    ]
+
+
+def test_load_checks_the_field_names_of_every_row_before_sending_any(tmp_path):
+    """A field name goes into the query text, also when only the last row has it."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "a": 1}, {"ext_id": 2, "a": 1}, {"ext_id": 3, "a b": 1}])
+
+    assert result.exit_code == 1
+    assert "Invalid property name(s): a b." in _text(result)
+    w.graph.query.assert_not_called()
+
+
 def test_load_keeps_a_null_that_is_written_in_the_file(tmp_path):
     """An explicit null still removes that property, and only from its own row."""
     rows = [{"ext_id": 1, "age": None}, {"ext_id": 2, "email": "b"}, {"ext_id": 3, "age": 5}]

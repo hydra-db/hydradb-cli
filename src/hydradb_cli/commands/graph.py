@@ -437,7 +437,7 @@ def load(
     batches: list[tuple[str, list[int]]] = []
     oversized = 0
     for group in _group_by_fields(rows, key):
-        assignments = "".join(f", n.{name} = row.{name}" for name in properties if name in rows[group[0]])
+        assignments = "".join(f", n.{name} = row.{name}" for name in rows[group[0]] if name != "id")
         cypher = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:{label}{assignments}"
         empty_request = {
             "database": database or wrapper.default_database or "",
