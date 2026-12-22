@@ -90,28 +90,73 @@ class TestQuery:
         assert body["database"] == "db_test"
         assert body["collection"] == "col_test"
 
-    def test_query_with_titles_uses_raw_v2_body(self, monkeypatch):
-        captured = {}
-        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="col_test")
+    @staticmethod
+    def _wrapper_on(handler, monkeypatch):
+        """A wrapper whose SDK client follows redirects, as the real one does.
 
-        def post(url, **kwargs):
-            captured["url"] = url
-            captured.update(kwargs)
+        A bare ``httpx.post`` is routed to the same mock, so a query that leaves the
+        SDK transport is seen by the test instead of reaching the network.
+        """
+        transport = httpx.MockTransport(handler)
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="col_test")
+        w._sdk = _SdkHydraDB(
+            token="x",
+            base_url="http://test.local",
+            httpx_client=httpx.Client(transport=transport, follow_redirects=True),
+        )
+        monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Client(transport=transport).post(url, **kw))
+        return w
+
+    def test_query_with_titles_sends_them_through_the_sdk(self, monkeypatch):
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"success": True, "data": {"chunks": []}, "meta": {}})
+
+        w = self._wrapper_on(handler, monkeypatch)
+        assert w.context.query(query="q", titles=["Smith, John", "Q3 Roadmap.md"]) == {"chunks": []}
+        assert w.context.query(query="q", titles=[]) == {"chunks": []}
+
+        assert [r.url.path for r in seen] == ["/query", "/query"]
+        body = json.loads(seen[0].content)
+        assert body["titles"] == ["Smith, John", "Q3 Roadmap.md"]
+        assert body["database"] == "db_test"
+        assert body["collection"] == "col_test"
+        assert "titles" not in json.loads(seen[1].content)
+
+    @pytest.mark.parametrize("status", [429, 503])
+    def test_query_with_titles_retries_a_transient_failure(self, status, monkeypatch):
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        statuses = [status, status, 200]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            code = statuses.pop(0)
+            if code != 200:
+                return httpx.Response(code, json={"error": {"message": "try again"}})
             return httpx.Response(
-                200,
-                json={"success": True, "data": {"chunks": []}, "meta": {}},
-                request=httpx.Request("POST", url),
+                200, json={"success": True, "data": {"chunks": [{"chunk_content": "hi"}]}, "meta": {}}
             )
 
-        monkeypatch.setattr(httpx, "post", post)
-        result = w.context.query(query="q", titles=["Smith, John", "Q3 Roadmap.md"])
+        w = self._wrapper_on(handler, monkeypatch)
+        assert w.context.query(query="q", titles=["Q3 Roadmap.md"]) == {"chunks": [{"chunk_content": "hi"}]}
+        assert statuses == []
 
-        assert result == {"chunks": []}
-        assert captured["url"] == "http://test.local/query"
-        assert captured["json"]["titles"] == ["Smith, John", "Q3 Roadmap.md"]
-        assert captured["json"]["database"] == "db_test"
-        assert captured["json"]["collection"] == "col_test"
-        assert captured["headers"]["API-Version"] == "2"
+    def test_query_with_titles_follows_a_redirect_like_a_plain_query(self, monkeypatch):
+        hosts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            hosts.append(request.url.host)
+            if request.url.host == "test.local":
+                return httpx.Response(308, headers={"location": "http://moved.local/query"})
+            return httpx.Response(
+                200, json={"success": True, "data": {"chunks": [{"chunk_content": "hi"}]}, "meta": {}}
+            )
+
+        w = self._wrapper_on(handler, monkeypatch)
+        plain = w.context.query(query="q")
+        assert w.context.query(query="q", titles=["Q3 Roadmap.md"]) == plain == {"chunks": [{"chunk_content": "hi"}]}
+        assert hosts == ["test.local", "moved.local"] * 2
 
 
 class TestIngest:

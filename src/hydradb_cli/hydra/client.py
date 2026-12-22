@@ -332,51 +332,24 @@ class _Context(_Resource):
         database_name = self._w._require_database(database)
         collection_name = self._w._resolve_collection(collection)
 
-        # hydradb-sdk 2.1.4 predates the titles field and would reject the
-        # unknown keyword before sending a request. Use the wrapper's equivalent
-        # v2 JSON transport only for title-filtered queries until the generated
-        # SDK exposes it; ordinary queries remain on the SDK path.
-        if titles:
-            body = {
-                key: value
-                for key, value in {
-                    "type": kind,
-                    "query": query,
-                    "operator": operator,
-                    "max_results": max_results,
-                    "mode": mode,
-                    "alpha": alpha,
-                    "recency_bias": recency_bias,
-                    "graph_context": graph_context,
-                    "additional_context": additional_context,
-                    "query_by": query_by,
-                    "titles": titles,
-                    "acl": acl,
-                    "database": database_name,
-                    "collection": collection_name,
-                }.items()
-                if value is not None
-            }
-            resp = self._w._raw_post("/query", json_body=body)
-            data = _unwrap_payload(resp)
-        else:
-            resp = self._invoke(
-                self._w._sdk.query,
-                type=kind,
-                query=query,
-                operator=operator,
-                max_results=max_results,
-                mode=mode,
-                alpha=alpha,
-                recency_bias=recency_bias,
-                graph_context=graph_context,
-                additional_context=additional_context,
-                query_by=query_by,
-                acl=acl,
-                database=database_name,
-                collection=collection_name,
-            )
-            data = _unwrap(resp)
+        resp = self._invoke(
+            self._w._sdk.query,
+            type=kind,
+            query=query,
+            operator=operator,
+            max_results=max_results,
+            mode=mode,
+            alpha=alpha,
+            recency_bias=recency_bias,
+            graph_context=graph_context,
+            additional_context=additional_context,
+            query_by=query_by,
+            titles=titles or None,
+            acl=acl,
+            database=database_name,
+            collection=collection_name,
+        )
+        data = _unwrap(resp)
         if not isinstance(data, dict):
             return {}
         # Carry the request id into the payload rather than dropping it with

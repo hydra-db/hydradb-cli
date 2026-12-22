@@ -9,6 +9,7 @@
 - **The README matches `list` without `--kind`.** It said only knowledge sources return. Since 0.2.4, `list` without `--kind` returns knowledge and memories together in `sources`, each with its `type`.
 - **The README, installer and bug template name the current version (0.2.5).** They named 0.2.0 or 0.1.0. A test now fails when one of them does not match the package version, so a release bump must update them.
 - **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
+- **`query --title` goes through the SDK like every other query (#76).** It posted with a bare `httpx.post`, so a 429 or 503 was never retried and a redirect came back as an empty result. It now sends `titles` with `client.query`, which retries and follows redirects; the request body and the `--output json` shape are unchanged.
 
 ## 0.2.5 - 2026-12-10
 
