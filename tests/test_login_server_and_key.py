@@ -361,6 +361,14 @@ def test_another_spelling_of_the_same_server_keeps_the_scope(listeners):
     assert "scope_warning" not in json.loads(result.output)
 
 
+def test_login_warns_when_only_the_credentials_of_the_environment_server_differ(listeners, monkeypatch):
+    old, _ = listeners
+    monkeypatch.setenv("HYDRADB_BASE_URL", old.url.replace("//", "//me:secret@"))
+    result = _login("-o", "json", "--api-key", KEY, "--base-url", old.url)
+    assert "HYDRADB_BASE_URL" in json.loads(result.output)["base_url_warning"]
+    assert "secret" not in result.output
+
+
 def test_the_first_login_uses_what_config_set_chose(listeners):
     old, _ = listeners
     for key, value in (("base_url", old.url), ("database", "d1")):

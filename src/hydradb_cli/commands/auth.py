@@ -160,7 +160,8 @@ def login(
 
     # The same for the server: the key would go to the one in the environment.
     in_use = get_base_url()
-    if not same_server(in_use, server):
+    # Compared as text: the credentials in the URL count here, because commands use them.
+    if in_use != server:
         base_url_warning = (
             f"The environment sets the server to {shown_url(in_use)} and overrides this login, "
             f"so commands will use {shown_url(in_use)}. "
