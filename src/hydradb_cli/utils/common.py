@@ -72,7 +72,8 @@ def resolve_acl(acl: list[str] | None = None) -> list[str] | None:
     would return restricted items.
     """
     if acl is not None:
-        if not acl or not all(p.strip() for p in acl):
+        # The API splits a principal on commas on some reads, so "," is blank there too.
+        if not acl or not all(p.replace(",", "").strip() for p in acl):
             print_error("--acl cannot be blank. Check that the shell variable you pass to it is set.")
         return acl
     principals = get_acl()

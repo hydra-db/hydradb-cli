@@ -2977,7 +2977,7 @@ class TestReadAcl:
         return result, getattr(w.context, method.split(".")[1])
 
     @pytest.mark.parametrize("env", [None, "alice@corp.com"])
-    @pytest.mark.parametrize("values", [[""], ["  "], ["bob@corp.com", ""], ["", "bob@corp.com"]])
+    @pytest.mark.parametrize("values", [[""], ["  "], [","], [" , "], ["bob@corp.com", ""], ["", "bob@corp.com"]])
     @pytest.mark.parametrize("read", READS)
     def test_blank_flag_is_refused(self, monkeypatch, read, values, env):
         if env:
