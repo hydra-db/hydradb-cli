@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-from hydradb_cli.output import print_error
+from hydradb_cli.output import hide_secret, print_error
 
 # Canonical environment variable names (CONTRACT §1).
 ENV_API_KEY = "HYDRADB_API_KEY"
@@ -127,9 +127,32 @@ def _write_config_file(data: dict) -> None:
     CONFIG_FILE.chmod(0o600)
 
 
+def clean_api_key(key: str, source: str) -> str:
+    """``key`` without the whitespace around it, or exit with an error when it cannot be a key.
+
+    A ``.env`` file with Windows line ends or a careless paste adds a stray
+    character. The HTTP client refuses such a header and quotes it, key
+    included, so every key is cleaned here before it is used or saved. The
+    error names ``source`` and never shows the key. An all-blank key gives "".
+    """
+    key = key.strip()
+    if not all("!" <= char <= "~" for char in key):
+        print_error(
+            f"The API key from {source} has a space, a control character or a non-ASCII character inside it. "
+            "Copy the key again. The key is not shown here.",
+            error_class="invalid_api_key",
+        )
+    hide_secret(key)
+    return key
+
+
+def _env_api_key() -> str:
+    return clean_api_key(_env(ENV_API_KEY) or "", f"the environment ({ENV_API_KEY})")
+
+
 def get_api_key() -> str | None:
     """Get API key from env var or config file."""
-    return _env(ENV_API_KEY) or _read_config_file().get("api_key")
+    return _env_api_key() or clean_api_key(str(_read_config_file().get("api_key") or ""), str(CONFIG_FILE)) or None
 
 
 def get_database() -> str | None:
@@ -201,6 +224,25 @@ def get_base_url() -> str:
     return _read_config_file().get("base_url", DEFAULT_BASE_URL)
 
 
+def login_base_url() -> str:
+    """The server for a login with no ``--base-url``: the environment variable, else the default.
+
+    Never the saved one. It belongs to the earlier key, and a new key must not
+    go to that server without notice.
+    """
+    return (_env(ENV_BASE_URL) or DEFAULT_BASE_URL).rstrip("/")
+
+
+def base_url_env_vars() -> list[str]:
+    """Names of the environment variables that set the server, in precedence order."""
+    return [name for name in (ENV_BASE_URL, *_DEPRECATED_ENV_ALIASES[ENV_BASE_URL]) if os.environ.get(name)]
+
+
+def saved_base_url() -> str | None:
+    """The server in the config file, or ``None``."""
+    return str(_read_config_file().get("base_url") or "").rstrip("/") or None
+
+
 def save_config(
     api_key: str | None = None,
     tenant_id: str | None = None,
@@ -267,17 +309,18 @@ def database_env_var() -> str | None:
 def get_full_config() -> dict:
     """Return the resolved config (env vars override file values)."""
     file_cfg = _read_config_file()
+    api_key = get_api_key()
     db_env_var = database_env_var()
     acl = get_acl()
     db_in_file = bool(file_cfg.get("database") or file_cfg.get("tenant_id"))
     return {
-        "api_key": get_api_key(),
+        "api_key": api_key,
         "tenant_id": get_database(),
         "sub_tenant_id": get_collection(),
         "acl": acl,
         "base_url": get_base_url(),
         "config_file": str(CONFIG_FILE),
-        "api_key_source": "env" if _env(ENV_API_KEY) else ("file" if file_cfg.get("api_key") else "none"),
+        "api_key_source": "env" if _env_api_key() else ("file" if api_key else "none"),
         "tenant_id_source": "env" if db_env_var else ("file" if db_in_file else "none"),
         # Like `tenant_id_source`, but names the variable, e.g. "env: HYDRADB_DATABASE".
         "database_source": f"env: {db_env_var}" if db_env_var else ("file" if db_in_file else "none"),

@@ -286,7 +286,7 @@ def _current_binding() -> str | None:
     api_key = next((os.environ[name] for name in names if os.environ.get(name)), None)
     if not api_key:
         api_key = _read_json(config.CONFIG_FILE).get("api_key")
-    return _binding(api_key, _origin(_base_url())) if isinstance(api_key, str) else None
+    return _binding(api_key.strip(), _origin(_base_url())) if isinstance(api_key, str) else None
 
 
 # ── Events ───────────────────────────────────────────────────────────────────

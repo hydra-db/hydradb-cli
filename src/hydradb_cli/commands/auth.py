@@ -9,10 +9,15 @@ from rich.panel import Panel
 
 from hydradb_cli import telemetry
 from hydradb_cli.config import (
+    base_url_env_vars,
+    clean_api_key,
     clear_config,
     database_env_vars,
+    get_base_url,
     get_full_config,
+    login_base_url,
     save_config,
+    saved_base_url,
 )
 from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.output import (
@@ -35,7 +40,10 @@ def login(
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
     sub_tenant_id: str | None = typer.Option(None, "--sub-tenant-id", hidden=True),
     base_url: str | None = typer.Option(
-        None, "--base-url", help="Custom API base URL (default: https://api.hydradb.com)."
+        None,
+        "--base-url",
+        help="API base URL for this key. Without it, login uses HYDRADB_BASE_URL or https://api.hydradb.com, "
+        "not the server of an earlier login.",
     ),
 ) -> None:
     """Authenticate with HydraDB and save credentials locally.
@@ -52,8 +60,22 @@ def login(
         else:
             print_error("No API key provided. Use --api-key or run interactively.")
 
-    if not api_key or not api_key.strip():
+    api_key = clean_api_key(api_key or "", "the command line or prompt")
+    if not api_key:
         print_error("API key cannot be empty.")
+    if base_url is not None and not base_url.strip():
+        # An unset shell variable. Do not send the key to a server the user did not choose.
+        print_error("--base-url cannot be empty.")
+
+    # The key is checked against, and saved with, this one server.
+    server = base_url.rstrip("/") if base_url else login_base_url()
+    base_url_warning: str | None = None
+    previous = saved_base_url()
+    if base_url is None and previous and previous != server:
+        base_url_warning = (
+            f"The earlier login used {previous}. This login uses {server}. "
+            f"To use {previous}, run 'hydradb login' again with --base-url {previous}."
+        )
 
     validation_warning: str | None = None
     # How the key was checked, for telemetry: skipped (no --database), valid,
@@ -63,7 +85,7 @@ def login(
     telemetry.forget_account()
 
     if tid:
-        wrapper = build_wrapper(api_key=api_key, base_url=base_url, database=tid)
+        wrapper = build_wrapper(api_key=api_key, base_url=server, database=tid)
         with spinner("Validating credentials..."):
             try:
                 wrapper.databases.readiness(database=tid)
@@ -71,7 +93,9 @@ def login(
             except HydraDBClientError as e:
                 if e.status_code == 401:
                     print_error(
-                        "Invalid API key. Authentication failed.",
+                        " ".join(
+                            filter(None, (f"Invalid API key. Authentication failed at {server}.", base_url_warning))
+                        ),
                         request_id=e.request_id,
                         error_class="api_error",
                         http_status=401,
@@ -101,7 +125,7 @@ def login(
                     "Could not reach the API to validate credentials. Credentials saved — verify with 'hydradb doctor'."
                 )
 
-    save_config(api_key=api_key, database=tid, collection=stid, base_url=base_url)
+    save_config(api_key=api_key, database=tid, collection=stid, base_url=server)
     telemetry.capture("cli_logged_in", {"validation": validation})
 
     # An env var beats the config file, so the database saved above is not the
@@ -119,21 +143,32 @@ def login(
             "or pass --database on each command."
         )
 
+    # The same for the server: the key would go to the one in the environment.
+    in_use = get_base_url()
+    if in_use != server:
+        base_url_warning = (
+            f"The environment sets the server to {in_use} and overrides this login, so commands will use {in_use}. "
+            f"To use {server}, unset {' and '.join(base_url_env_vars())}."
+        )
+
     def fmt(r: dict):
         lines = [
             "[green]✓[/green] Logged in to HydraDB",
             "  [dim]Credentials saved to ~/.hydradb/config.json[/dim]",
         ]
         # escape(): a name such as "x[/red]" is text, not Rich markup.
+        lines.append(f"  [cyan]Server:[/cyan] {escape(server)}")
         if tid:
             lines.append(f"  [cyan]Database:[/cyan] {escape(tid)}")
+        if base_url_warning:
+            lines.append(f"\n  [yellow]![/yellow] {escape(base_url_warning)}")
         if database_warning:
             lines.append(f"\n  [yellow]![/yellow] {escape(database_warning)}")
         if validation_warning:
             lines.append(f"\n  [yellow]![/yellow] {escape(validation_warning)}")
         return Panel(
             "\n".join(lines),
-            border_style="yellow" if (validation_warning or database_warning) else "green",
+            border_style="yellow" if (validation_warning or database_warning or base_url_warning) else "green",
             padding=(0, 1),
         )
 
@@ -144,11 +179,14 @@ def login(
         # kept verbatim, with the canonical `database` alongside it.
         "tenant_id": tid,
         "database": tid,
+        "base_url": server,
     }
     if validation_warning:
         result["warning"] = validation_warning
     if database_warning:
         result["database_warning"] = database_warning
+    if base_url_warning:
+        result["base_url_warning"] = base_url_warning
     print_result(result, fmt)
 
 

@@ -37,6 +37,7 @@ from hydradb_cli.output import (
     print_error,
     print_json,
     print_result,
+    redact,
     spinner,
 )
 from hydradb_cli.utils.common import (
@@ -694,7 +695,7 @@ def _existing_ids(wrapper: HydraDB, ids: list[str], database: str, collection: s
 
 
 def _api_error_message(e: HydraDBClientError) -> str:
-    return f"HTTP {e.status_code}: {_extract_error_message(e.detail)}"
+    return redact(f"HTTP {e.status_code}: {_extract_error_message(e.detail)}")
 
 
 # Errors that would fail every file the same way: stop instead of repeating them.
