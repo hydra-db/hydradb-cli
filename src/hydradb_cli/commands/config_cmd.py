@@ -4,7 +4,7 @@ import typer
 from rich.markup import escape
 from rich.panel import Panel
 
-from hydradb_cli.config import clean_api_key, get_base_url, get_full_config, save_config
+from hydradb_cli.config import clean_api_key, get_base_url, get_full_config, save_config, shown_url
 from hydradb_cli.output import (
     console,
     get_output_format,
@@ -121,7 +121,7 @@ def set_value(
     server_line = ""
     if key == "api_key":
         # Only the key changes here, so name the server that will receive it.
-        result["base_url"] = get_base_url()
+        result["base_url"] = shown_url(get_base_url())
         server_line = f"\n  [cyan]Server:[/cyan] {escape(result['base_url'])}"
     print_result(
         result,

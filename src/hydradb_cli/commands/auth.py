@@ -9,15 +9,18 @@ from rich.panel import Panel
 
 from hydradb_cli import telemetry
 from hydradb_cli.config import (
+    api_key_env_var,
     base_url_env_vars,
     clean_api_key,
     clear_config,
     database_env_vars,
+    forget_scope,
     get_base_url,
     get_full_config,
     login_base_url,
     save_config,
-    saved_base_url,
+    saved_server,
+    shown_url,
 )
 from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.output import (
@@ -63,18 +66,18 @@ def login(
     api_key = clean_api_key(api_key or "", "the command line or prompt")
     if not api_key:
         print_error("API key cannot be empty.")
-    if base_url is not None and not base_url.strip():
+    # The key is checked against, and saved with, this one server.
+    server = login_base_url(base_url)
+    if not server:
         # An unset shell variable. Do not send the key to a server the user did not choose.
         print_error("--base-url cannot be empty.")
-
-    # The key is checked against, and saved with, this one server.
-    server = base_url.rstrip("/") if base_url else login_base_url()
     base_url_warning: str | None = None
-    previous = saved_base_url()
-    if base_url is None and previous and previous != server:
+    previous = saved_server()
+    server_changed = previous is not None and previous != server
+    if base_url is None and server_changed:
         base_url_warning = (
-            f"The earlier login used {previous}. This login uses {server}. "
-            f"To use {previous}, run 'hydradb login' again with --base-url {previous}."
+            f"The earlier login used {shown_url(previous)}. This login uses {shown_url(server)}. "
+            f"To use {shown_url(previous)}, run 'hydradb login' again with --base-url {shown_url(previous)}."
         )
 
     validation_warning: str | None = None
@@ -94,7 +97,10 @@ def login(
                 if e.status_code == 401:
                     print_error(
                         " ".join(
-                            filter(None, (f"Invalid API key. Authentication failed at {server}.", base_url_warning))
+                            filter(
+                                None,
+                                (f"Invalid API key. Authentication failed at {shown_url(server)}.", base_url_warning),
+                            )
                         ),
                         request_id=e.request_id,
                         error_class="api_error",
@@ -125,6 +131,14 @@ def login(
                     "Could not reach the API to validate credentials. Credentials saved — verify with 'hydradb doctor'."
                 )
 
+    # The saved database and collection are on the earlier server. Another server
+    # can have the same names, and a write must not go there by accident.
+    scope_warning: str | None = None
+    if server_changed and forget_scope() and not (tid and stid):
+        scope_warning = (
+            "The server changed, so the saved database and collection of the earlier login were removed. "
+            "Set them with --database and --collection."
+        )
     save_config(api_key=api_key, database=tid, collection=stid, base_url=server)
     telemetry.capture("cli_logged_in", {"validation": validation})
 
@@ -147,9 +161,23 @@ def login(
     in_use = get_base_url()
     if in_use != server:
         base_url_warning = (
-            f"The environment sets the server to {in_use} and overrides this login, so commands will use {in_use}. "
-            f"To use {server}, unset {' and '.join(base_url_env_vars())}."
+            f"The environment sets the server to {shown_url(in_use)} and overrides this login, "
+            f"so commands will use {shown_url(in_use)}. "
+            f"To use {shown_url(server)}, unset {' and '.join(base_url_env_vars())}."
         )
+
+    # And for the key: commands would send the one in the environment to this server.
+    api_key_warning: str | None = None
+    key_var = api_key_env_var()
+    if key_var and os.environ[key_var].strip() != api_key:
+        api_key_warning = (
+            f"{key_var} is set in your environment and overrides this login, so commands will send that key "
+            f"to {shown_url(in_use)}. To use the key of this login, unset {key_var}."
+        )
+
+    warnings = [
+        w for w in (base_url_warning, api_key_warning, scope_warning, database_warning, validation_warning) if w
+    ]
 
     def fmt(r: dict):
         lines = [
@@ -157,18 +185,13 @@ def login(
             "  [dim]Credentials saved to ~/.hydradb/config.json[/dim]",
         ]
         # escape(): a name such as "x[/red]" is text, not Rich markup.
-        lines.append(f"  [cyan]Server:[/cyan] {escape(server)}")
+        lines.append(f"  [cyan]Server:[/cyan] {escape(shown_url(server))}")
         if tid:
             lines.append(f"  [cyan]Database:[/cyan] {escape(tid)}")
-        if base_url_warning:
-            lines.append(f"\n  [yellow]![/yellow] {escape(base_url_warning)}")
-        if database_warning:
-            lines.append(f"\n  [yellow]![/yellow] {escape(database_warning)}")
-        if validation_warning:
-            lines.append(f"\n  [yellow]![/yellow] {escape(validation_warning)}")
+        lines.extend(f"\n  [yellow]![/yellow] {escape(w)}" for w in warnings)
         return Panel(
             "\n".join(lines),
-            border_style="yellow" if (validation_warning or database_warning or base_url_warning) else "green",
+            border_style="yellow" if warnings else "green",
             padding=(0, 1),
         )
 
@@ -179,7 +202,7 @@ def login(
         # kept verbatim, with the canonical `database` alongside it.
         "tenant_id": tid,
         "database": tid,
-        "base_url": server,
+        "base_url": shown_url(server),
     }
     if validation_warning:
         result["warning"] = validation_warning
@@ -187,6 +210,10 @@ def login(
         result["database_warning"] = database_warning
     if base_url_warning:
         result["base_url_warning"] = base_url_warning
+    if api_key_warning:
+        result["api_key_warning"] = api_key_warning
+    if scope_warning:
+        result["scope_warning"] = scope_warning
     print_result(result, fmt)
 
 

@@ -413,7 +413,7 @@ def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
     # soft_wrap keeps the server's reason on one line, the way request ids are
     # printed: a wrapped "upsert is / false" is not something a script can match.
     err_console.print(
-        "  [hydra.error]\u2717[/hydra.error] " + escape(f"{kind} ingest failed: {reason}"),
+        "  [hydra.error]\u2717[/hydra.error] " + escape(redact(f"{kind} ingest failed: {reason}")),
         soft_wrap=True,
     )
     raise typer.Exit(code=1)

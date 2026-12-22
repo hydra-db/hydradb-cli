@@ -44,6 +44,7 @@ class Listener:
     def __init__(self):
         self.auth: list[str] = []
         self.echo = None  # a function of the header: answer 401 with its result as the message
+        self.reply = None  # a function of the header: (HTTP status, body) for every request
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -57,8 +58,11 @@ class Listener:
                 body = {"success": True, "data": {"sources": [], "total": 0}}
                 if outer.echo:
                     body = {"error": {"message": outer.echo(auth)}}
+                status = 401 if outer.echo else 200
+                if outer.reply:
+                    status, body = outer.reply(auth)
                 payload = json.dumps(body).encode()
-                self.send_response(401 if outer.echo else 200)
+                self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(payload)))
                 self.end_headers()
@@ -262,5 +266,135 @@ class TestKeyInErrorText:
         hydradb_cli.config.get_api_key()
         assert MIDDLE not in _impl._api_error_message(HydraDBClientError(400, f"bad header b'Bearer {KEY}'"))
 
+    @pytest.mark.parametrize("fmt", [[], ["-o", "json"]], ids=["human", "json"])
+    @pytest.mark.parametrize("what", ["text", "file"])
+    def test_the_error_of_one_ingested_item_does_not_show_the_key(self, what, fmt, listeners, monkeypatch, tmp_path):
+        def reply(auth):
+            item = {"source_id": "i1", "id": "i1", "status": "failed", "error": f"refused {auth}", "request_id": auth}
+            return 200, {"success": True, "data": {"success_count": 0, "failed_count": 1, "results": [item]}}
+
+        listeners[1].reply = reply
+        monkeypatch.setenv("HYDRADB_API_KEY", KEY)
+        monkeypatch.setenv("HYDRADB_DATABASE", "d")
+        (tmp_path / "a.txt").write_text("hello")
+        args = ["--text", "hello"] if what == "text" else [str(tmp_path / "a.txt")]
+        result = runner.invoke(app, [*fmt, "ingest", *args], env=WIDE)
+        assert result.exit_code == 1, result.output
+        assert "refused" in result.output and "***" in result.output
+        assert MIDDLE not in result.output
+
+    @pytest.mark.parametrize("fmt", [[], ["-o", "json"]], ids=["human", "json"])
+    def test_a_request_id_does_not_show_the_key(self, fmt, listeners, monkeypatch):
+        listeners[1].reply = lambda auth: (400, {"error": {"message": "no"}, "meta": {"request_id": f"r-{auth}"}})
+        monkeypatch.setenv("HYDRADB_API_KEY", KEY)
+        result = runner.invoke(app, [*fmt, "list", "--database", "d"], env=WIDE)
+        assert result.exit_code == 1
+        assert "r-Bearer ***" in result.output
+        assert MIDDLE not in result.output
+
+    def test_content_that_holds_the_key_is_not_changed(self):
+        hydradb_cli.output.hide_secret(KEY)
+        data = {"content": KEY, "results": [{"title": KEY, "error": {"why": [KEY]}}]}
+        assert hydradb_cli.output.redact_errors(data) == {
+            "content": KEY,
+            "results": [{"title": KEY, "error": {"why": ["***"]}}],
+        }
+
     def test_a_crash_does_not_print_local_variables(self):
         assert app.pretty_exceptions_show_locals is False
+
+
+def _saved() -> dict:
+    return saved(hydradb_cli.config.CONFIG_FILE)
+
+
+def _login(*args):
+    """A login with no ``--database``, unlike :func:`login`."""
+    result = runner.invoke(app, ["login", *args], env=WIDE)
+    assert result.exit_code == 0, result.output
+    return result
+
+
+@pytest.mark.parametrize(
+    ("flags", "database", "collection"),
+    [((), None, None), (("--database", "docs"), "docs", None), (("--collection", "new"), None, "new")],
+)
+def test_a_server_change_drops_the_scope_of_the_earlier_login(listeners, flags, database, collection):
+    old, new = listeners
+    _login("--api-key", OLD_KEY, "--base-url", old.url, "--database", "d1", "--collection", "staging")
+    result = _login("-o", "json", "--api-key", KEY, "--base-url", new.url, *flags)
+    after = _saved()
+    assert (after.get("database"), after.get("tenant_id")) == (database, database)
+    assert (after.get("collection"), after.get("sub_tenant_id")) == (collection, collection)
+    assert "were removed" in json.loads(result.output)["scope_warning"]
+
+
+def test_a_login_to_the_same_server_keeps_the_scope(listeners):
+    old, _ = listeners
+    _login("--api-key", OLD_KEY, "--base-url", old.url, "--database", "d1", "--collection", "staging")
+    result = _login("-o", "json", "--api-key", KEY, "--base-url", old.url + "/")
+    assert (_saved()["database"], _saved()["collection"]) == ("d1", "staging")
+    assert "scope_warning" not in json.loads(result.output)
+
+
+def test_the_first_login_uses_what_config_set_chose(listeners):
+    old, _ = listeners
+    for key, value in (("base_url", old.url), ("database", "d1")):
+        assert runner.invoke(app, ["config", "set", key, value]).exit_code == 0
+    result = _login("-o", "json", "--api-key", KEY)
+    assert json.loads(result.output)["base_url"] == old.url
+    assert (_saved()["base_url"], _saved()["database"]) == (old.url, "d1")
+
+
+@pytest.mark.parametrize("value", ["/", " // ", " "])
+def test_a_base_url_that_names_no_server_is_refused(listeners, value):
+    old, _ = listeners
+    _login("--api-key", OLD_KEY, "--base-url", old.url)
+    result = runner.invoke(app, ["login", "--api-key", KEY, "--database", "d", "--base-url", value])
+    assert result.exit_code == 1
+    assert not any(KEY in auth for auth in old.auth)
+    assert _saved()["api_key"] == OLD_KEY
+
+
+def test_a_stray_line_end_in_the_environment_server_is_removed(listeners, monkeypatch):
+    old, _ = listeners
+    monkeypatch.setenv("HYDRADB_BASE_URL", old.url + "/\r")
+    result = _login("-o", "json", "--api-key", KEY, "--database", "d")
+    assert json.loads(result.output)["base_url"] == old.url
+    assert old.auth == [f"Bearer {KEY}"]
+
+
+def test_a_blank_key_variable_does_not_hide_the_old_name(listeners, monkeypatch):
+    monkeypatch.setenv("HYDRADB_API_KEY", " \r")
+    monkeypatch.setenv("HYDRA_DB_API_KEY", KEY)
+    assert hydradb_cli.config.get_api_key() == KEY
+    monkeypatch.setenv("HYDRA_DB_API_KEY", KEY + "\u00e9")
+    result = runner.invoke(app, ["list", "--database", "d"])
+    assert result.exit_code == 1
+    assert "HYDRA_DB_API_KEY" in result.output
+    assert MIDDLE not in result.output
+
+
+def test_login_warns_when_the_environment_key_wins(listeners, monkeypatch):
+    old, _ = listeners
+    monkeypatch.setenv("HYDRADB_API_KEY", OLD_KEY)
+    result = _login("-o", "json", "--api-key", KEY, "--base-url", old.url)
+    warning = json.loads(result.output)["api_key_warning"]
+    assert "HYDRADB_API_KEY" in warning and old.url in warning
+    assert OLD_KEY not in result.output
+    monkeypatch.setenv("HYDRADB_API_KEY", KEY + "\n")
+    assert "api_key_warning" not in json.loads(_login("-o", "json", "--api-key", KEY, "--base-url", old.url).output)
+
+
+@pytest.mark.parametrize("fmt", [(), ("-o", "json")])
+def test_credentials_in_a_server_url_are_not_shown(listeners, fmt):
+    secret = "http://me:pa@ss@127.0.0.1:9"
+    outputs = [
+        _login(*fmt, "--api-key", OLD_KEY, "--base-url", secret).output,
+        runner.invoke(app, [*fmt, "config", "set", "api_key", OLD_KEY], env=WIDE).output,
+        _login(*fmt, "--api-key", KEY).output,
+    ]
+    assert _saved()["base_url"] == hydradb_cli.config.DEFAULT_BASE_URL
+    for output in outputs:
+        assert "//***@127.0.0.1:9" in output
+        assert "pa@ss" not in output and "me:" not in output

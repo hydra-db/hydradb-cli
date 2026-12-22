@@ -59,6 +59,10 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 _warned_env_aliases: set[str] = set()
 
 
+# Config-file keys that name a place on one server. They mean nothing on another.
+_SCOPE_KEYS = ("database", "tenant_id", "collection", "sub_tenant_id", "graph_collection")
+
+
 def _warn_env_alias(alias: str, canonical: str) -> None:
     if alias in _warned_env_aliases:
         return
@@ -146,8 +150,19 @@ def clean_api_key(key: str, source: str) -> str:
     return key
 
 
+def api_key_env_var() -> str | None:
+    """Name of the environment variable that sets the API key, or ``None``. A blank one does not count."""
+    names = (ENV_API_KEY, *_DEPRECATED_ENV_ALIASES[ENV_API_KEY])
+    return next((name for name in names if os.environ.get(name, "").strip()), None)
+
+
 def _env_api_key() -> str:
-    return clean_api_key(_env(ENV_API_KEY) or "", f"the environment ({ENV_API_KEY})")
+    name = api_key_env_var()
+    if name is None:
+        return ""
+    if name != ENV_API_KEY:
+        _warn_env_alias(name, ENV_API_KEY)
+    return clean_api_key(os.environ[name], f"the environment ({name})")
 
 
 def get_api_key() -> str | None:
@@ -216,21 +231,38 @@ def get_sub_tenant_id() -> str | None:
     return get_collection()
 
 
+def _clean_url(url: str | None) -> str:
+    """``url`` without the whitespace around it and the slashes at its end. "/" names no server, so it gives ""."""
+    return (url or "").strip().rstrip("/")
+
+
+def shown_url(url: str) -> str:
+    """``url`` for display, without the credentials that a ``user:password@`` part holds."""
+    return re.sub(r"//[^/]*@", "//***@", url)
+
+
 def get_base_url() -> str:
     """Get API base URL from env var or config file."""
-    env_val = _env(ENV_BASE_URL)
+    env_val = _clean_url(_env(ENV_BASE_URL))
     if env_val:
-        return env_val.rstrip("/")
+        return env_val
     return _read_config_file().get("base_url", DEFAULT_BASE_URL)
 
 
-def login_base_url() -> str:
-    """The server for a login with no ``--base-url``: the environment variable, else the default.
+def login_base_url(flag: str | None) -> str:
+    """The server for a login: ``--base-url``, else the environment variable, else the default.
 
-    Never the saved one. It belongs to the earlier key, and a new key must not
-    go to that server without notice.
+    A server from ``config set base_url`` counts too while no key is saved: the
+    user chose it for this login. "" when the flag is given but names no server.
+
+    Never the server of an earlier login. It belongs to the earlier key, and a
+    new key must not go there without notice.
     """
-    return (_env(ENV_BASE_URL) or DEFAULT_BASE_URL).rstrip("/")
+    if flag is not None:
+        return _clean_url(flag)
+    data = _read_config_file()
+    chosen = "" if data.get("api_key") else _clean_url(str(data.get("base_url") or ""))
+    return _clean_url(_env(ENV_BASE_URL)) or chosen or DEFAULT_BASE_URL
 
 
 def base_url_env_vars() -> list[str]:
@@ -238,9 +270,20 @@ def base_url_env_vars() -> list[str]:
     return [name for name in (ENV_BASE_URL, *_DEPRECATED_ENV_ALIASES[ENV_BASE_URL]) if os.environ.get(name)]
 
 
-def saved_base_url() -> str | None:
-    """The server in the config file, or ``None``."""
-    return str(_read_config_file().get("base_url") or "").rstrip("/") or None
+def saved_server() -> str | None:
+    """The server that the saved login uses, or ``None`` when no login is saved."""
+    data = _read_config_file()
+    return (_clean_url(str(data.get("base_url") or "")) or DEFAULT_BASE_URL) if data.get("api_key") else None
+
+
+def forget_scope() -> bool:
+    """Remove the saved database and collections. Returns whether there were any."""
+    data = _read_config_file()
+    kept = {k: v for k, v in data.items() if k not in _SCOPE_KEYS}
+    if kept == data:
+        return False
+    _write_config_file(kept)
+    return True
 
 
 def save_config(
