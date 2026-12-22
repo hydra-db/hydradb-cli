@@ -3,7 +3,8 @@
 This is the firewall described in ``CONTRACT.md``: the SDK's method names are
 generated from OpenAPI summary text and can be renamed by a patch release, so
 every client wraps the SDK behind a hand-owned layer that exposes the *canonical*
-vocabulary (§1) and pins the SDK **exactly** (never a range).
+vocabulary (§1). The CLI accepts any ``hydradb-sdk`` 2.x from its tested floor
+up, so this layer also absorbs what a newer 2.x release renames or tightens.
 
 Responsibilities (CONTRACT §2):
   * own the ``hydradb-sdk`` dependency and construct ``HydraDB(token, base_url)``
@@ -16,8 +17,10 @@ Responsibilities (CONTRACT §2):
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -27,7 +30,7 @@ from hydra_db.core.api_error import ApiError
 from hydra_db.core.file import File
 from hydra_db.core.parse_error import ParsingError
 
-from hydradb_cli.hydra.errors import HydraDBClientError, _stringify_body, translate_sdk_error
+from hydradb_cli.hydra.errors import HydraDBClientError, _stringify_body, request_id_from, translate_sdk_error
 
 # Restated rather than imported from ``config`` to keep this module free of a
 # dependency on CLI configuration — the wrapper is meant to be portable.
@@ -84,6 +87,88 @@ def _unwrap_payload(body: Any) -> Any:
     return body if body is not None else {}
 
 
+def _read_body(response: httpx.Response) -> Any:
+    """The parsed JSON body of a request the wrapper sends itself.
+
+    Raises :class:`HydraDBClientError` with the server's message on an error
+    status. A success that is not JSON raises too, naming what came back: a
+    proxy can answer 200 with an HTML page, and that page is not a result.
+    """
+    try:
+        body = response.json() if response.content else None
+    except ValueError:
+        if not response.is_error:
+            kind = response.headers.get("content-type") or "no content type"
+            raise HydraDBClientError(
+                response.status_code,
+                f"expected a JSON response, got {kind}: {response.text[:200]}",
+                request_id_from(response.headers),
+            ) from None
+        body = response.text or None
+    if response.is_error:
+        raise HydraDBClientError.from_body(
+            response.status_code, body, request_id_from(response.headers, body), _stringify_body(body)
+        )
+    return body
+
+
+def _request_id_of(obj: Any) -> str | None:
+    """The ``meta.request_id`` of an SDK envelope, if it carries one.
+
+    ``_unwrap`` returns ``.data`` and drops ``meta``, which is where the request
+    id lives. That id is the ONLY key ``POST /feedback`` correlates on, so a
+    query that does not surface it leaves ``hydradb feedback`` with nothing to
+    attach to. Read defensively: the SDK hands back a pydantic model, but the
+    hand-rolled path parses plain JSON.
+    """
+    meta = getattr(obj, "meta", None)
+    if meta is None and isinstance(obj, dict):
+        meta = obj.get("meta")
+    if meta is None:
+        return None
+    rid = getattr(meta, "request_id", None)
+    if rid is None and isinstance(meta, dict):
+        rid = meta.get("request_id")
+    return rid if isinstance(rid, str) and rid else None
+
+
+def _raw_response(body: dict) -> Any:
+    """A parsed JSON body in the form :func:`_unwrap` and :func:`_request_id_of` read.
+
+    An envelope ``{data, success, meta}`` becomes an object with those three
+    attributes, as an SDK model has. Any other body stays the dict it is.
+    """
+    if "data" in body and ({"success", "meta"} & body.keys()):
+        return SimpleNamespace(data=body.get("data"), success=body.get("success"), meta=body.get("meta"))
+    return body
+
+
+def _split_body(fn: Callable[..., Any], body: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split request body fields into SDK keywords and extra body fields.
+
+    A field that ``fn`` names as a parameter goes back as a keyword. A field it
+    does not name goes in the second dict, for ``request_options
+    ["additional_body_parameters"]``, so the same field reaches the API on every
+    2.x release. Example: 2.1.8 dropped the ``app_knowledge`` keyword from
+    ``context.ingest``, but the API still reads that form field.
+    """
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return dict(body), {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return dict(body), {}
+    # Only keyword-only parameters are body fields. A path parameter (``id``) is
+    # positional, and ``request_options`` is the wrapper's own; a body field
+    # with either name stays a body field.
+    fields = {
+        name for name, p in params.items() if p.kind is inspect.Parameter.KEYWORD_ONLY and name != "request_options"
+    }
+    named = {k: v for k, v in body.items() if k in fields}
+    extra = {k: v for k, v in body.items() if k not in fields}
+    return named, extra
+
+
 def _bool_str(value: bool | None) -> str | None:
     """The SDK's multipart ``upsert`` field is a string; map bools to it."""
     if value is None:
@@ -111,8 +196,35 @@ class _Resource:
         clean = {k: v for k, v in kwargs.items() if v is not None}
         try:
             return fn(*args, **clean)
-        except (ApiError, ParsingError, httpx.HTTPError) as exc:
+        except ParsingError as exc:
+            # A 2xx JSON answer that the SDK's generated response model rejects.
+            # Newer 2.x releases made more response fields required; the CLI reads
+            # the answer as a plain dict and never needed them. Hand the parsed
+            # body on, so the caller unwraps it by shape as it does an SDK model.
+            status = exc.status_code or 0
+            if 200 <= status < 300 and isinstance(exc.body, dict):
+                return _raw_response(exc.body)
             raise translate_sdk_error(exc) from exc
+        except (ApiError, httpx.HTTPError) as exc:
+            raise translate_sdk_error(exc) from exc
+
+    def _invoke_write(
+        self, fn: Callable[..., Any], *args: Any, extra_body: dict[str, Any] | None = None, **kwargs: Any
+    ) -> Any:
+        """:meth:`_invoke` for a write, sent once.
+
+        The SDK retries a 5xx, 408, 409 or 429 up to twice. For a write, a 5xx
+        leaves the outcome unknown: the first attempt may have been applied,
+        so a retry can apply it again. The caller sees the error and decides.
+
+        ``extra_body`` holds body fields that this SDK release has no keyword
+        for (see :func:`_split_body`). The SDK adds them to the request body as
+        they are, for a JSON body and a multipart form alike.
+        """
+        request_options: dict[str, Any] = {"max_retries": 0}
+        if extra_body:
+            request_options["additional_body_parameters"] = extra_body
+        return self._invoke(fn, *args, request_options=request_options, **kwargs)
 
 
 class _Databases(_Resource):
@@ -126,7 +238,7 @@ class _Databases(_Resource):
         is_embeddings_tenant: bool | None = None,
         database_metadata_schema: Any | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.databases.create,
             database=database,
             embeddings_dimension=embeddings_dimension,
@@ -136,7 +248,7 @@ class _Databases(_Resource):
         return _unwrap(resp)
 
     def delete(self, *, database: str) -> dict:
-        resp = self._invoke(self._w._sdk.databases.delete, database=database)
+        resp = self._invoke_write(self._w._sdk.databases.delete, database=database)
         return _unwrap(resp)
 
     def list(self) -> dict:
@@ -146,6 +258,41 @@ class _Databases(_Resource):
     def collections(self, *, database: str | None = None) -> dict:
         resp = self._invoke(self._w._sdk.databases.collections, database=self._w._require_database(database))
         return _unwrap(resp)
+
+    def delete_collection(self, *, database: str | None = None, collection: str) -> dict:
+        """Delete one collection, leaving the parent database intact.
+
+        Hand-rolled for the same reason :class:`_Graph` is: the pinned
+        ``hydradb-sdk==2.1.2`` has no ``databases.delete_collection``. It reuses
+        the wrapper's own ``httpx``, sends the same ``API-Version: 2`` header,
+        unwraps the same envelope and raises the same
+        :class:`HydraDBClientError`, so ``handle_api_error`` treats it exactly
+        like an SDK call. When the SDK grows the method this becomes a one-line
+        ``self._invoke`` and no caller changes.
+        """
+        db = self._w._require_database(database)
+        if not (collection or "").strip():
+            raise HydraDBClientError(0, "collection is required")
+        url = f"{self._w._base_url.rstrip('/')}/databases/collections"
+        headers = {
+            **self._w._headers,
+            "Authorization": f"Bearer {self._w._token}",
+            "Content-Type": "application/json",
+            "API-Version": "2",
+        }
+        try:
+            response = httpx.request(
+                "DELETE",
+                url,
+                headers=headers,
+                params={"database": db, "collection": collection},
+                timeout=self._w._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise translate_sdk_error(exc) from exc
+        self._w._on_response(response)
+
+        return _unwrap_payload(_read_body(response)) or {}
 
     def stats(self, *, database: str | None = None) -> dict:
         resp = self._invoke(self._w._sdk.databases.stats, database=self._w._require_database(database))
@@ -173,6 +320,7 @@ class _Context(_Resource):
         graph_context: bool | None = None,
         additional_context: str | None = None,
         query_by: str | None = None,
+        titles: list[str] | None = None,
         acl: list[str] | None = None,
         database: str | None = None,
         collection: str | None = None,
@@ -181,30 +329,73 @@ class _Context(_Resource):
 
         Maps to the SDK's top-level ``client.query``; ``kind`` becomes ``type``.
         """
-        resp = self._invoke(
-            self._w._sdk.query,
-            type=kind,
-            query=query,
-            operator=operator,
-            max_results=max_results,
-            mode=mode,
-            alpha=alpha,
-            recency_bias=recency_bias,
-            graph_context=graph_context,
-            additional_context=additional_context,
-            query_by=query_by,
-            acl=acl,
-            database=self._w._require_database(database),
-            collection=self._w._resolve_collection(collection),
-        )
-        return _unwrap(resp)
+        database_name = self._w._require_database(database)
+        collection_name = self._w._resolve_collection(collection)
+
+        # hydradb-sdk 2.1.4 predates the titles field and would reject the
+        # unknown keyword before sending a request. Use the wrapper's equivalent
+        # v2 JSON transport only for title-filtered queries until the generated
+        # SDK exposes it; ordinary queries remain on the SDK path.
+        if titles:
+            body = {
+                key: value
+                for key, value in {
+                    "type": kind,
+                    "query": query,
+                    "operator": operator,
+                    "max_results": max_results,
+                    "mode": mode,
+                    "alpha": alpha,
+                    "recency_bias": recency_bias,
+                    "graph_context": graph_context,
+                    "additional_context": additional_context,
+                    "query_by": query_by,
+                    "titles": titles,
+                    "acl": acl,
+                    "database": database_name,
+                    "collection": collection_name,
+                }.items()
+                if value is not None
+            }
+            resp = self._w._raw_post("/query", json_body=body)
+            data = _unwrap_payload(resp)
+        else:
+            resp = self._invoke(
+                self._w._sdk.query,
+                type=kind,
+                query=query,
+                operator=operator,
+                max_results=max_results,
+                mode=mode,
+                alpha=alpha,
+                recency_bias=recency_bias,
+                graph_context=graph_context,
+                additional_context=additional_context,
+                query_by=query_by,
+                acl=acl,
+                database=database_name,
+                collection=collection_name,
+            )
+            data = _unwrap(resp)
+        if not isinstance(data, dict):
+            return {}
+        # Carry the request id into the payload rather than dropping it with
+        # the rest of `meta`. It is additive -- /query's data has no
+        # `request_id` of its own -- so the documented `--output json` shape
+        # gains a key and loses none, and `hydradb feedback` becomes reachable
+        # by piping it. Without this the feedback command is unusable: nothing
+        # else in the response identifies the query it would be about.
+        request_id = _request_id_of(resp)
+        if request_id and "request_id" not in data:
+            data["request_id"] = request_id
+        return data
 
     def ingest(
         self,
         *,
         kind: str,
         text: str | None = None,
-        documents: File | None = None,
+        documents: File | list[File] | None = None,
         title: str | None = None,
         source_id: str | None = None,
         user_name: str | None = None,
@@ -212,6 +403,7 @@ class _Context(_Resource):
         is_markdown: bool | None = None,
         upsert: bool | None = None,
         document_metadata: str | None = None,
+        acl: list[str] | None = None,
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
@@ -227,8 +419,14 @@ class _Context(_Resource):
         is reserved for actual FILE uploads where no client id is supplied.
         There is no ``app_sources`` on the SDK path (that was the v1 field).
 
-        Multi-file ingest is a caller-side loop over this method (see
-        ``ingest_many``); the SDK's ``documents`` takes exactly one file.
+        ``documents`` is one file or a list of files sent in one request (see
+        ``do_ingest_knowledge_files``). ``document_metadata`` is a JSON array
+        with one item per file, in the same order. An item may carry an ``id``,
+        which the API keeps as the source id in place of the content hash.
+
+        ``acl`` is the item's whole access list. Only an ``app_knowledge`` item
+        carries one: a ``memories`` item has no ACL field, and a
+        ``document_metadata`` item refuses the key.
         """
         memories: str | None = None
         app_knowledge: str | None = None
@@ -248,51 +446,69 @@ class _Context(_Resource):
         elif kind == "knowledge" and documents is None and text is not None:
             # Text/structured knowledge -> app_knowledge so a client-supplied id
             # survives verbatim as the source_id (empty id -> server mints one).
-            item: dict[str, Any] = {"id": source_id or "", "content": {"text": text}}
+            # The server chunks an item with no kind as its whole JSON record,
+            # acl_* fields included. A knowledge_base item is rendered from its
+            # fields instead, so search returns the title and text (OSS-70).
+            # The renderer does not read content.text, but inspect returns it as
+            # the stored text, so the text goes in both places.
+            item: dict[str, Any] = {
+                "id": source_id or "",
+                "content": {"text": text},
+                "app_kind": "knowledge_base",
+                "app_fields": {"body_text": text},
+            }
             if title:
                 item["title"] = title
+            # The API infers by default, so only a refusal needs sending.
+            if infer is False:
+                item["infer"] = False
+            if acl is not None:
+                item["acl"] = list(acl)
             app_knowledge = json.dumps([item])
+        if acl is not None and app_knowledge is None:
+            raise ValueError("acl can be sent only with knowledge text; set it later with update()")
 
-        resp = self._invoke(
-            self._w._sdk.context.ingest,
+        fn = self._w._sdk.context.ingest
+        # 2.1.8 has no app_knowledge keyword; the API still reads the form field.
+        named, extra = _split_body(fn, {"app_knowledge": app_knowledge} if app_knowledge is not None else {})
+        resp = self._invoke_write(
+            fn,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
             type=kind,
             memories=memories,
-            app_knowledge=app_knowledge,
             documents=documents,
             document_metadata=document_metadata,
             upsert=_bool_str(upsert),
+            extra_body=extra,
+            **named,
         )
         return _unwrap(resp)
 
-    def ingest_many(
+    def update(
         self,
         *,
-        kind: str,
-        documents: list[File],
-        upsert: bool | None = None,
-        document_metadata: str | None = None,
+        id: str,
+        acl: list[str] | None = None,
+        additional_metadata: dict[str, Any] | None = None,
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
-        """Ingest N files by looping :meth:`ingest` once per file and merging the
-        per-file results into one response — the SDK accepts a single file per
-        call, so files must never be silently dropped."""
-        merged: dict[str, Any] = {"success_count": 0, "failed_count": 0, "results": []}
-        for document in documents:
-            result = self.ingest(
-                kind=kind,
-                documents=document,
-                upsert=upsert,
-                document_metadata=document_metadata,
-                database=database,
-                collection=collection,
-            )
-            merged["success_count"] += result.get("success_count") or 0
-            merged["failed_count"] += result.get("failed_count") or 0
-            merged["results"].extend(result.get("results") or [])
-        return merged
+        """Replace an item's access list or merge into its additional metadata
+        (``PATCH /context/{id}/metadata``), sent once.
+
+        ``acl`` replaces the whole list: ``[]`` makes the item private and
+        ``None`` leaves it as it is. The route needs the collection named.
+        """
+        resp = self._invoke_write(
+            self._w._sdk.context.update_source_metadata,
+            id,
+            acl=acl,
+            additional_metadata=additional_metadata,
+            database=self._w._require_database(database),
+            collection=self._w._resolve_collection(collection),
+        )
+        return _unwrap(resp)
 
     def list(
         self,
@@ -357,13 +573,17 @@ class _Context(_Resource):
         database: str | None = None,
         collection: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.context.delete,
             database=self._w._require_database(database),
             collection=self._w._resolve_collection(collection),
             ids=ids,
             type=kind,
         )
+        # A delete that removed nothing still answers HTTP 200, so no error
+        # carries its request id. Keep it here, outside the payload, whose
+        # documented `--output json` shape stays as it was.
+        self._w.last_request_id = _request_id_of(resp)
         return _unwrap(resp)
 
     def relations(
@@ -469,6 +689,7 @@ class _Graph(_Resource):
     def _request(self, method: str, path: str, *, json_body: Any = None, params: dict | None = None) -> Any:
         url = f"{self._w._base_url.rstrip('/')}{path}"
         headers = {
+            **self._w._headers,
             "Authorization": f"Bearer {self._w._token}",
             "Content-Type": "application/json",
             # CONTRACT §2 rule 6. The SDK sends this on every call; a hand-rolled
@@ -487,19 +708,9 @@ class _Graph(_Resource):
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._w._on_response(response)
 
-        try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
-
-        if response.is_error:
-            # Route through the same message extraction the SDK path uses, so a
-            # rejected Cypher query surfaces the compiler's own feedback rather
-            # than a bare status code.
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        return _unwrap_payload(body)
+        return _unwrap_payload(_read_body(response))
 
     def query(
         self,
@@ -564,6 +775,118 @@ class _Graph(_Resource):
             json_body={"database": self._w._require_database(database)},
         )
         return result if isinstance(result, dict) else {}
+
+
+class _Feedback(_Resource):
+    """``POST /feedback`` — was this query's answer any good?
+
+    Hand-rolled rather than routed through ``sdk.feedback.submit`` (CONTRACT §2
+    rule 7). The SDK *has* the resource, but its generated model cannot express
+    a valid request: ``submit`` takes a union of ``{feedback}`` and
+    ``{ground_truth}``, and ``ground_truth`` is itself a union of ``{answer}``
+    and ``{source_ids}``. Both unions are undiscriminated and dropped every
+    field their branches share -- ``request_id`` included -- so the correlation
+    key the endpoint exists for is not on either model.
+
+    It does happen to work today: the models are ``extra="allow"``, so
+    undeclared fields ride along and reach the wire (verified against staging).
+    But that means every field this endpoint needs travels as an accident of
+    pydantic config, at two levels of nesting, and sending an answer together
+    with source ids means picking one branch and smuggling the other past it.
+    A generated model that cannot name its own required field is equivalent to
+    no model. When the spec is fixed so the branches keep their siblings, this
+    becomes a one-file change back to the SDK.
+    """
+
+    #: The server de-duplicates before applying its own 100-id cap, so the cap
+    #: is checked HERE, after our own de-duplication -- 150 ids collapsing to
+    #: 80 is a valid request and must not be refused locally.
+    MAX_GROUND_TRUTH_SOURCE_IDS = 100
+
+    def submit(
+        self,
+        *,
+        request_id: str,
+        feedback: str | None = None,
+        rating: str | None = None,
+        ground_truth_answer: str | None = None,
+        ground_truth_source_ids: list[str] | None = None,
+        source: str | None = None,
+        metadata: dict | None = None,
+        database: str | None = None,
+        collection: str | None = None,
+    ) -> dict:
+        """Record feedback about a query that already ran.
+
+        ``request_id`` comes from that query's ``meta.request_id``, which
+        ``context.query`` surfaces on its result. Nothing else about the
+        original query is re-sent, so nothing has to be trusted from here.
+        """
+        rid = (request_id or "").strip()
+        if not rid:
+            raise HydraDBClientError(
+                0,
+                "feedback needs the request_id of the query it is about. "
+                "Run 'hydradb query' and use the request id it prints.",
+            )
+
+        text = (feedback or "").strip()
+
+        # Trimmed and de-duplicated because they are SCORED: the same document
+        # listed twice would weight one piece of evidence as two.
+        ids: list[str] = []
+        seen: set[str] = set()
+        for value in ground_truth_source_ids or []:
+            candidate = (value or "").strip()
+            if candidate and candidate not in seen:
+                seen.add(candidate)
+                ids.append(candidate)
+
+        answer = (ground_truth_answer or "").strip()
+
+        if not text and not answer and not ids:
+            raise HydraDBClientError(
+                0,
+                "feedback needs something to record: pass --feedback, "
+                "--ground-truth-answer, or --ground-truth-source-id. The server "
+                "refuses an empty submission too, but only after a round trip.",
+            )
+
+        if len(ids) > self.MAX_GROUND_TRUTH_SOURCE_IDS:
+            raise HydraDBClientError(
+                0,
+                f"at most {self.MAX_GROUND_TRUTH_SOURCE_IDS} distinct ground-truth "
+                f"source ids, got {len(ids)}. A question answered by that many "
+                "documents is not specific enough to grade retrieval against.",
+            )
+
+        ground_truth: dict = {}
+        if answer:
+            ground_truth["answer"] = answer
+        if ids:
+            ground_truth["source_ids"] = ids
+
+        body: dict = {
+            "request_id": rid,
+            # The server defaults this to "user"; say it explicitly so the row
+            # records who it came from rather than inheriting a default that
+            # could change.
+            "source": source or "user",
+            "database": self._w._require_database(database),
+        }
+        scope = self._w._resolve_collection(collection)
+        if scope:
+            body["collection"] = scope
+        if text:
+            body["feedback"] = text
+        if rating:
+            body["rating"] = rating
+        if ground_truth:
+            body["ground_truth"] = ground_truth
+        if metadata:
+            body["metadata"] = metadata
+
+        return _unwrap_payload(self._w._raw_post("/feedback", json_body=body))
 
 
 class _Connectors(_Resource):
@@ -633,7 +956,7 @@ class _Connectors(_Resource):
         auth_type: str | None = None,
         sync_interval_seconds: int | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create,
             provider=provider,
             name=name,
@@ -647,7 +970,7 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def delete(self, connector_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete, connector_id)
         return _unwrap(resp)
 
     def discover(self, connector_id: str, *, cursor: str | None = None, limit: int | None = None) -> dict:
@@ -663,7 +986,7 @@ class _Connectors(_Resource):
         lookback_days: int | None = None,
     ) -> dict:
         """Activate resources and set sync options."""
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.configure,
             connector_id,
             resources=resources,
@@ -688,7 +1011,7 @@ class _Connectors(_Resource):
         display_name: str | None = None,
         collection_override: str | None = None,
     ) -> dict:
-        resp = self._invoke(
+        resp = self._invoke_write(
             self._w._sdk.connectors.create_resource,
             connector_id,
             resource_id=resource_id,
@@ -699,12 +1022,12 @@ class _Connectors(_Resource):
         return _unwrap(resp)
 
     def remove_resource(self, connector_id: str, resource_id: str) -> dict:
-        resp = self._invoke(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
+        resp = self._invoke_write(self._w._sdk.connectors.delete_resource, connector_id, resource_id)
         return _unwrap(resp)
 
     def sync(self, connector_id: str) -> dict:
         """Trigger an on-demand sync cycle."""
-        resp = self._invoke(self._w._sdk.connectors.sync, connector_id)
+        resp = self._invoke_write(self._w._sdk.connectors.sync, connector_id)
         return _unwrap(resp)
 
     # The SDK generates this method's name from the endpoint's summary text, so
@@ -723,7 +1046,26 @@ class _Connectors(_Resource):
         for name in self._ROTATE_SDK_NAMES:
             fn = getattr(self._w._sdk.connectors, name, None)
             if fn is not None:
-                resp = self._invoke(fn, connector_id, request=credentials)
+                # The body is the credentials object on every release, but the
+                # keywords moved: up to 2.1.7 it is ``request=<dict>``, and 2.1.8
+                # names one field, ``refresh_token=``. Keep the body the same.
+                params = inspect.signature(fn).parameters
+                if "request" in params:
+                    named, extra = {"request": credentials}, {}
+                else:
+                    named, extra = _split_body(fn, credentials)
+                    # A JSON null is a value the user sent, but ``_invoke`` drops
+                    # None keywords. Send it in the extra body, where the SDK
+                    # keeps it as null, as 2.1.7 does.
+                    for field in [k for k, v in named.items() if v is None]:
+                        extra[field] = named.pop(field)
+                    # A required keyword the credentials do not hold goes as
+                    # ``...``, the SDK's "omitted" value, which it leaves out of
+                    # the body. The body then holds the credentials and nothing else.
+                    for param, p in params.items():
+                        if p.kind is p.KEYWORD_ONLY and p.default is p.empty and param not in named:
+                            named[param] = ...
+                resp = self._invoke_write(fn, connector_id, extra_body=extra, **named)
                 return _unwrap(resp)
         # A rename we have not seen. Say so plainly instead of failing with a
         # bare AttributeError from somewhere inside the generated client.
@@ -749,8 +1091,25 @@ class HydraDB:
         collection: str | None = None,
         graph_collection: str | None = None,
         timeout: float = 60.0,
+        headers: dict[str, str] | None = None,
+        on_response: Callable[[httpx.Response], None] | None = None,
     ):
-        self._sdk = _SdkHydraDB(token=token, base_url=base_url, timeout=timeout)
+        # ``headers`` ride on every request, the SDK's and the hand-rolled ones.
+        # They never replace ``Authorization`` or ``API-Version``, and the SDK
+        # still sends its ``X-Fern-*`` headers. ``on_response`` sees every
+        # response before its body is read.
+        self._headers = dict(headers or {})
+        self._on_response = on_response or (lambda _response: None)
+        self._sdk = _SdkHydraDB(
+            token=token,
+            base_url=base_url,
+            timeout=timeout,
+            headers=self._headers,
+            # The client the SDK builds by default, plus the response hook.
+            httpx_client=httpx.Client(
+                timeout=timeout, follow_redirects=True, event_hooks={"response": [self._on_response]}
+            ),
+        )
         self.default_database = database
         self.default_collection = collection
         # A graph collection is a different namespace from a context collection:
@@ -763,9 +1122,13 @@ class HydraDB:
         self._token = token
         self._base_url = base_url or DEFAULT_BASE_URL
         self._timeout = timeout
+        # The request id of the last delete. Its no-op answer is HTTP 200, so
+        # no error carries the id; `hydradb delete` reads it from here.
+        self.last_request_id: str | None = None
         self.databases = _Databases(self)
         self.context = _Context(self)
         self.graph = _Graph(self)
+        self.feedback = _Feedback(self)
         self.connectors = _Connectors(self)
 
     def _raw_get(self, path: str, *, params: dict | None = None) -> Any:
@@ -778,6 +1141,7 @@ class HydraDB:
         it apart from an SDK call and ``handle_api_error`` works unchanged.
         """
         headers = {
+            **self._headers,
             "Authorization": f"Bearer {self._token}",
             # CONTRACT §2 rule 6 — omitting this would silently get v1 behaviour.
             "API-Version": "2",
@@ -791,21 +1155,35 @@ class HydraDB:
             )
         except httpx.HTTPError as exc:
             raise translate_sdk_error(exc) from exc
+        self._on_response(response)
 
+        return _unwrap_payload(_read_body(response))
+
+    def _raw_post(self, path: str, *, json_body: Any) -> Any:
+        """POST an endpoint the SDK cannot express, with the same error contract.
+
+        The sibling of :meth:`_raw_get` (CONTRACT §2 rule 7). Same auth and
+        ``API-Version: 2`` headers and the same translated error type. It
+        returns the body with its envelope intact, because ``/query`` keeps the
+        request id in ``meta``; callers unwrap with :func:`_unwrap_payload`.
+        """
+        headers = {
+            **self._headers,
+            "Authorization": f"Bearer {self._token}",
+            "API-Version": "2",
+        }
         try:
-            body = response.json() if response.content else None
-        except ValueError:
-            body = response.text or None
+            response = httpx.post(
+                f"{self._base_url.rstrip('/')}{path}",
+                headers=headers,
+                json=json_body,
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise translate_sdk_error(exc) from exc
+        self._on_response(response)
 
-        if response.is_error:
-            raise HydraDBClientError(response.status_code, _stringify_body(body))
-
-        # Unwrap by SHAPE, never by assumption: the connector endpoints mostly
-        # return bare objects rather than a HandlerEnvelope.
-        if isinstance(body, dict) and "data" in body and ({"success", "meta", "error"} & body.keys()):
-            data = body["data"]
-            return data if data is not None else {}
-        return body if body is not None else {}
+        return _read_body(response)
 
     def _require_database(self, database: str | None) -> str:
         db = database or self.default_database

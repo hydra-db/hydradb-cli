@@ -1,19 +1,22 @@
 """Tests for hydradb_cli.config module."""
 
 import json
+import os
 
 import pytest
+import typer
 
 import hydradb_cli.config
 from hydradb_cli.config import (
     DEFAULT_BASE_URL,
-    ENV_ACL,
     ENV_API_KEY,
     ENV_BASE_URL,
     ENV_SUB_TENANT_ID,
     ENV_TENANT_ID,
+    ENV_TIMEOUT_SECONDS,
     clear_config,
-    get_acl,
+    database_env_var,
+    database_env_vars,
     get_api_key,
     get_base_url,
     get_full_config,
@@ -21,7 +24,7 @@ from hydradb_cli.config import (
     get_tenant_id,
     save_config,
 )
-from hydradb_cli.utils.common import resolve_acl
+from hydradb_cli.utils.common import get_timeout_seconds
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +41,6 @@ def clean_config(tmp_path, monkeypatch):
         ENV_TENANT_ID,
         ENV_SUB_TENANT_ID,
         ENV_BASE_URL,
-        ENV_ACL,
         "HYDRADB_TENANT_ID",
         "HYDRADB_SUB_TENANT_ID",
         "HYDRADB_API_URL",
@@ -190,6 +192,67 @@ class TestDeprecatedEnvAliases:
         assert get_api_key() is None
 
 
+class TestDatabaseSource:
+    """OSS-189: the user must be able to see WHICH setting chose the database.
+
+    An env var silently beats the database that `login --database` saved, so a
+    bare "env" is not enough: the name of the variable is what the user must unset.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_warnings(self):
+        hydradb_cli.config._warned_env_aliases.clear()
+        yield
+
+    def test_canonical_env_var_is_named(self, clean_config, monkeypatch):
+        save_config(tenant_id="from-file")
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-env"
+        assert cfg["database_source"] == "env: HYDRADB_DATABASE"
+        assert database_env_var() == "HYDRADB_DATABASE"
+
+    def test_deprecated_alias_is_named(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "from-alias")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-alias"
+        assert cfg["database_source"] == "env: HYDRA_DB_TENANT_ID"
+
+    def test_canonical_wins_over_alias_and_is_named(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "from-alias")
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-env"
+        assert cfg["database_source"] == "env: HYDRADB_DATABASE"
+
+    def test_env_vars_lists_every_set_name_in_order(self, clean_config, monkeypatch):
+        monkeypatch.setenv("HYDRA_DB_TENANT_ID", "a")
+        monkeypatch.setenv("HYDRADB_DATABASE", "b")
+        assert database_env_vars() == ["HYDRADB_DATABASE", "HYDRA_DB_TENANT_ID"]
+
+    def test_file_source(self, clean_config):
+        save_config(database="from-file")
+        assert get_full_config()["database_source"] == "file"
+        assert database_env_var() is None
+
+    def test_empty_env_var_is_not_a_source(self, clean_config, monkeypatch):
+        """An empty variable is ignored by get_database, so it must not be reported."""
+        save_config(database="from-file")
+        monkeypatch.setenv("HYDRADB_DATABASE", "")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "from-file"
+        assert cfg["database_source"] == "file"
+        assert database_env_var() is None
+
+    def test_no_database(self, clean_config):
+        assert get_full_config()["database_source"] == "none"
+
+    def test_legacy_source_key_unchanged(self, clean_config, monkeypatch):
+        """`tenant_id_source` keeps its old values for scripts that read it."""
+        monkeypatch.setenv("HYDRADB_DATABASE", "from-env")
+        assert get_full_config()["tenant_id_source"] == "env"
+
+
 class TestDefaults:
     def test_default_base_url(self, clean_config):
         assert get_base_url() == DEFAULT_BASE_URL
@@ -235,60 +298,179 @@ class TestGetFullConfig:
         cfg = get_full_config()
         assert cfg["api_key_source"] == "none"
         assert cfg["tenant_id_source"] == "none"
-        assert cfg["acl"] is None
-        assert cfg["acl_source"] == "none"
 
-    def test_full_config_includes_acl(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com, bob@corp.com")
+
+class TestDatabaseSourceNamesTheVariable:
+    """OSS-199: `database_source` names the variable that set the database.
+
+    A bare "env" did not say whether HYDRADB_DATABASE or its old name
+    HYDRA_DB_TENANT_ID won, so the user could not tell which one to unset.
+    `tenant_id_source` keeps its old values for scripts that read it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _reset_warnings(self):
+        hydradb_cli.config._warned_env_aliases.clear()
+        yield
+
+    # (env, database in the file, resolved database, database_source, tenant_id_source)
+    CASES = {
+        "canonical_only": ({"HYDRADB_DATABASE": "new-db"}, "file-db", "new-db", "env: HYDRADB_DATABASE", "env"),
+        "alias_only": ({"HYDRA_DB_TENANT_ID": "old-db"}, "file-db", "old-db", "env: HYDRA_DB_TENANT_ID", "env"),
+        "both_canonical_wins": (
+            {"HYDRADB_DATABASE": "new-db", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "new-db",
+            "env: HYDRADB_DATABASE",
+            "env",
+        ),
+        "empty_canonical_falls_to_alias": (
+            {"HYDRADB_DATABASE": "", "HYDRA_DB_TENANT_ID": "old-db"},
+            "file-db",
+            "old-db",
+            "env: HYDRA_DB_TENANT_ID",
+            "env",
+        ),
+        "empty_canonical_falls_to_file": ({"HYDRADB_DATABASE": ""}, "file-db", "file-db", "file", "file"),
+        "empty_alias_is_not_a_source": ({"HYDRA_DB_TENANT_ID": ""}, None, None, "none", "none"),
+        "file_only": ({}, "my-db", "my-db", "file", "file"),
+        "nothing_set": ({}, None, None, "none", "none"),
+    }
+
+    @pytest.mark.parametrize(
+        ("env", "file_db", "database", "database_source", "tenant_id_source"),
+        list(CASES.values()),
+        ids=list(CASES),
+    )
+    def test_source_matches_what_get_database_used(
+        self, clean_config, monkeypatch, env, file_db, database, database_source, tenant_id_source
+    ):
+        if file_db:
+            save_config(database=file_db)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
         cfg = get_full_config()
-        assert cfg["acl"] == ["alice@corp.com", "bob@corp.com"]
-        assert cfg["acl_source"] == "env"
+        assert cfg["tenant_id"] == database
+        assert cfg["database_source"] == database_source
+        assert cfg["tenant_id_source"] == tenant_id_source
+        # The variable named is the one get_database() took its value from.
+        name = database_env_var()
+        if name:
+            assert database_source == f"env: {name}"
+            assert os.environ[name] == cfg["tenant_id"]
+        else:
+            assert not database_source.startswith("env")
 
-
-class TestAclEnv:
-    """HYDRADB_ACL is comma- or whitespace-separated; empty never becomes []."""
-
-    def test_comma_separated(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com,group:google:eng@corp.com")
-        assert get_acl() == ["alice@corp.com", "group:google:eng@corp.com"]
-
-    def test_whitespace_separated(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com bob@corp.com")
-        assert get_acl() == ["alice@corp.com", "bob@corp.com"]
-
-    def test_mixed_comma_and_whitespace(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com, bob@corp.com")
-        assert get_acl() == ["alice@corp.com", "bob@corp.com"]
-
-    def test_unset_is_none_not_empty_list(self, clean_config):
-        assert get_acl() is None
-
-    def test_empty_is_none_not_empty_list(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "  ,  ")
-        assert get_acl() is None
-
-    def test_flag_overrides_env(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com")
-        assert resolve_acl(["bob@corp.com"]) == ["bob@corp.com"]
-
-    def test_env_used_when_flag_omitted(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com, bob@corp.com")
-        assert resolve_acl(None) == ["alice@corp.com", "bob@corp.com"]
-
-    def test_explicit_empty_flag_does_not_use_env(self, clean_config, monkeypatch):
-        monkeypatch.setenv(ENV_ACL, "alice@corp.com")
-        assert resolve_acl([]) is None
-        assert resolve_acl([""]) is None
-        assert resolve_acl(["  ", ""]) is None
-
-    def test_neither_omits_the_field(self, clean_config):
-        assert resolve_acl(None) is None
-        assert resolve_acl([]) is None
+    def test_follows_the_alias_table_not_a_copy(self, clean_config, monkeypatch):
+        """The helper reads the same alias list as get_database, so a new alias is named too."""
+        monkeypatch.setitem(
+            hydradb_cli.config._DEPRECATED_ENV_ALIASES, ENV_TENANT_ID, ["HYDRA_DB_TENANT_ID", "HYDRA_DB_TEST_DATABASE"]
+        )
+        monkeypatch.setenv("HYDRA_DB_TEST_DATABASE", "extra-db")
+        cfg = get_full_config()
+        assert cfg["tenant_id"] == "extra-db"
+        assert cfg["database_source"] == "env: HYDRA_DB_TEST_DATABASE"
 
 
 class TestCorruptConfig:
-    def test_corrupt_json_returns_empty(self, clean_config):
+    """OSS-155: a config file that cannot be used is an error, never an empty config."""
+
+    @pytest.mark.parametrize(
+        ("content", "problem"),
+        [
+            ('{"api_key": "x", ', "is not valid JSON"),
+            ("not valid json{{{", "is not valid JSON"),
+            ('["api_key"]', "must hold a JSON object, not list"),
+        ],
+    )
+    def test_unusable_file_stops_with_its_path(self, clean_config, capsys, content, problem):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text(content)
+        with pytest.raises(typer.Exit) as exc:
+            get_tenant_id()
+        assert exc.value.exit_code == 1
+        err = capsys.readouterr().err
+        # Rich wraps long paths mid-token at the captured width; compare without whitespace.
+        assert str(clean_config) in "".join(err.split())
+        assert problem in " ".join(err.split()) and "hydradb logout" in err
+
+    def test_file_that_is_not_utf8_is_an_error_and_is_kept(self, clean_config, capsys):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_bytes(b'{"api_key": "\xff\xfe"}')
+        with pytest.raises(typer.Exit):
+            save_config(database="db1")
+        assert "is not UTF-8 text" in " ".join(capsys.readouterr().err.split())
+        assert clean_config.read_bytes() == b'{"api_key": "\xff\xfe"}'
+
+    def test_unreadable_file_is_an_error(self, clean_config, capsys):
+        clean_config.mkdir(parents=True)  # a directory: exists, but read_text raises OSError
+        with pytest.raises(typer.Exit):
+            get_api_key()
+        assert "cannot be read" in capsys.readouterr().err
+
+    def test_save_never_overwrites_a_corrupt_file(self, clean_config):
+        # `config set` / `login` used to read the corrupt file as {} and write a
+        # new one, which lost the saved api_key for good.
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text('{"api_key": "keep-me", ')
+        with pytest.raises(typer.Exit):
+            save_config(database="db1")
+        assert clean_config.read_text() == '{"api_key": "keep-me", '
+
+    def test_env_values_still_win_without_reading_the_file(self, clean_config, monkeypatch):
         clean_config.parent.mkdir(parents=True, exist_ok=True)
         clean_config.write_text("not valid json{{{")
+        monkeypatch.setenv(ENV_API_KEY, "env-key")
+        assert get_api_key() == "env-key"
+
+    def test_every_env_override_skips_the_file(self, clean_config, monkeypatch):
+        from hydradb_cli.config import (
+            ENV_COLLECTION,
+            ENV_DATABASE,
+            ENV_GRAPH_COLLECTION,
+            get_collection,
+            get_database,
+            get_graph_collection,
+        )
+
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text("{")
+        for name, value in (
+            (ENV_API_KEY, "k"),
+            (ENV_DATABASE, "db"),
+            (ENV_COLLECTION, "c"),
+            (ENV_BASE_URL, "https://api.example.test"),
+            (ENV_GRAPH_COLLECTION, "g"),
+        ):
+            monkeypatch.setenv(name, value)
+        assert (get_api_key(), get_database(), get_collection(), get_base_url(), get_graph_collection()) == (
+            "k",
+            "db",
+            "c",
+            "https://api.example.test",
+            "g",
+        )
+
+    def test_logout_removes_a_corrupt_file(self, clean_config):
+        clean_config.parent.mkdir(parents=True, exist_ok=True)
+        clean_config.write_text("not valid json{{{")
+        clear_config()
+        assert not clean_config.exists()
         assert get_api_key() is None
-        assert get_tenant_id() is None
+
+
+class TestTimeoutSeconds:
+    def test_defaults_to_sixty_seconds(self, monkeypatch):
+        monkeypatch.delenv(ENV_TIMEOUT_SECONDS, raising=False)
+        assert get_timeout_seconds() == 60.0
+
+    def test_env_sets_it(self, monkeypatch):
+        monkeypatch.setenv(ENV_TIMEOUT_SECONDS, "2.5")
+        assert get_timeout_seconds() == 2.5
+
+    @pytest.mark.parametrize("raw", ["0", "-1", "soon", "nan", "inf"])
+    def test_refuses_a_value_that_is_not_a_positive_number(self, monkeypatch, capsys, raw):
+        monkeypatch.setenv(ENV_TIMEOUT_SECONDS, raw)
+        with pytest.raises(typer.Exit):
+            get_timeout_seconds()
+        assert ENV_TIMEOUT_SECONDS in capsys.readouterr().err

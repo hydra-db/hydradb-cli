@@ -9,7 +9,6 @@ import typer
 from hydradb_cli.commands import _impl
 from hydradb_cli.commands.canonical import _resolve_text_input
 from hydradb_cli.output import warn_deprecated
-from hydradb_cli.utils.common import ACL_OPTION_HELP, acl_flag
 
 app = typer.Typer(help="[dim](deprecated)[/dim] Memory operations — use 'hydradb ingest/list/delete'.")
 
@@ -19,7 +18,11 @@ def add(
     text: str | None = typer.Option(None, "--text", "-t", help="Text to store. Use '-' to read from stdin."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", help="Database. Uses default if not specified."),
     sub_tenant_id: str | None = typer.Option(None, "--sub-tenant-id", help="Collection."),
-    infer: bool = typer.Option(True, "--infer/--no-infer", help="Extract insights and build knowledge graph."),
+    infer: bool = typer.Option(
+        True,
+        "--infer/--no-infer",
+        help="Extract insights from the text. --no-infer stores it verbatim. The knowledge graph is built in both cases.",
+    ),
     markdown: bool = typer.Option(False, "--markdown", help="Treat the text as markdown content."),
     title: str | None = typer.Option(None, "--title", help="Optional title for the memory."),
     source_id: str | None = typer.Option(None, "--source-id", help="Source identifier to group related memories."),
@@ -45,13 +48,15 @@ def add(
 def list_memories(
     tenant_id: str | None = typer.Option(None, "--tenant-id", help="Database. Uses default if not specified."),
     sub_tenant_id: str | None = typer.Option(None, "--sub-tenant-id", help="Collection."),
-    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_OPTION_HELP),
+    acl: list[str] | None = typer.Option(
+        None, "--acl", help="Principals to answer as (permission-aware search). Repeatable."
+    ),
 ) -> None:
     """[dim](deprecated)[/dim] List memories — use 'hydradb list --kind memory'."""
     warn_deprecated("memories list", "list --kind memory")
     _impl.do_list(
         kind="memory",
-        acl=acl_flag(acl),
+        acl=list(acl) if acl else None,
         tenant_id=tenant_id,
         sub_tenant_id=sub_tenant_id,
         spinner_msg="Fetching memories...",

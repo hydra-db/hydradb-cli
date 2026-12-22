@@ -1,0 +1,59 @@
+name: E2E
+
+# The live tier drives the real `hydradb` command against a real HydraDB API. Fork
+# pull requests get no secrets, so they are left out rather than failed.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HYDRADB_E2E_API_KEY: ${{ secrets.HYDRADB_E2E_API_KEY }}
+      HYDRADB_E2E_BASE_URL: ${{ vars.HYDRADB_E2E_BASE_URL }}
+      HYDRADB_E2E_RESULTS: ${{ github.workspace }}/e2e-results.json
+    steps:
+      - name: Check for the live-tier secret
+        id: gate
+        run: |
+          if [ -z "$HYDRADB_E2E_API_KEY" ]; then
+            echo "::notice title=Live e2e did not run::The HYDRADB_E2E_API_KEY secret is not set, so the live tier was skipped."
+            printf '### hydradb CLI live e2e\n\nDid not run: the HYDRADB_E2E_API_KEY secret is not set.\n' >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Install package with test dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: pip install -e ".[dev]"
+
+      # The suite appends its scenario list to the job summary from the results file.
+      - name: Run the live tier
+        if: steps.gate.outputs.run == 'true'
+        run: make e2e PYTEST=pytest
+
+      - name: Upload the results file
+        if: always() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results-cli
+          path: e2e-results.json
+          if-no-files-found: warn

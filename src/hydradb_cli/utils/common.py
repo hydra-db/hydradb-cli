@@ -1,17 +1,23 @@
 """Common utilities shared across CLI commands."""
 
+import math
+import os
 import sys
 
 import httpx
 
-from hydradb_cli.config import get_acl, get_api_key, get_base_url, get_collection, get_database, get_graph_collection
-from hydradb_cli.hydra import HydraDB, HydraDBClientError
+from hydradb_cli import __version__, telemetry
+from hydradb_cli.config import (
+    DEFAULT_TIMEOUT_SECONDS,
+    ENV_TIMEOUT_SECONDS,
+    get_api_key,
+    get_base_url,
+    get_collection,
+    get_database,
+    get_graph_collection,
+)
+from hydradb_cli.hydra import HydraDB, HydraDBClientError, billing_message
 from hydradb_cli.output import print_error, warn_deprecated
-
-# Shared by every command that takes --acl so the omit-means-unrestricted line
-# cannot drift between query/list/inspect/relations/subgraph and the aliases.
-ACL_UNRESTRICTED_HELP = "Omit --acl and HYDRADB_ACL to search everything the API key can reach."
-ACL_OPTION_HELP = f"Principals to answer as, repeatable. Defaults to HYDRADB_ACL. {ACL_UNRESTRICTED_HELP}"
 
 
 def mask_api_key(key: str) -> str:
@@ -25,7 +31,10 @@ def require_api_key() -> str:
     """Get the API key or exit with a helpful error."""
     key = get_api_key()
     if not key:
-        print_error("No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.")
+        print_error(
+            "No API key configured. Run 'hydradb login' or set HYDRADB_API_KEY environment variable.",
+            error_class="missing_api_key",
+        )
     return key  # type: ignore[return-value]
 
 
@@ -33,33 +42,16 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
     """Get the database (tenant) scope from argument, config, or exit with error."""
     tid = tenant_id or get_database()
     if not tid or not tid.strip():
-        print_error("No database specified. Use --database or run 'hydradb config set database <id>'.")
+        print_error(
+            "No database specified. Use --database or run 'hydradb config set database <id>'.",
+            error_class="missing_database",
+        )
     return tid  # type: ignore[return-value]
 
 
 def resolve_sub_tenant_id(sub_tenant_id: str | None = None) -> str | None:
     """Get the collection (sub-tenant) scope from argument or config (may be None)."""
     return sub_tenant_id or get_collection()
-
-
-def acl_flag(acl: list[str] | None) -> list[str] | None:
-    """Preserve omitted (None) vs explicit empty ``--acl`` for :func:`resolve_acl`."""
-    return None if acl is None else list(acl)
-
-
-def resolve_acl(acl: list[str] | None = None) -> list[str] | None:
-    """CLI ``--acl`` wins over ``HYDRADB_ACL``. Never returns an empty list.
-
-    ``None`` means the flag was omitted, so ``HYDRADB_ACL`` is used. A list —
-    even empty or only blanks — means ``--acl`` was passed: blanks become
-    unrestricted and the environment is not consulted. The API treats ``[]``
-    as unrestricted (the same as omitting the field), so sending an empty
-    list would not mean "nobody".
-    """
-    if acl is not None:
-        principals = [p.strip() for p in acl if p and p.strip()]
-        return principals or None
-    return get_acl()
 
 
 def resolve_scope_flags(
@@ -82,6 +74,24 @@ def resolve_scope_flags(
     return database or tenant_id, collection or sub_tenant_id
 
 
+def get_timeout_seconds() -> float:
+    """The request timeout from ``HYDRADB_TIMEOUT_SECONDS``, or exit if it is not a positive number."""
+    raw = os.environ.get(ENV_TIMEOUT_SECONDS)
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not (math.isfinite(seconds) and seconds > 0):
+        print_error(f"{ENV_TIMEOUT_SECONDS} must be a positive number of seconds, got '{raw}'.")
+    return seconds
+
+
+# Names the CLI to the API on every request (ENG-6009). The API reads "<name>/<version>".
+CLIENT_HEADERS = {"X-HydraDB-Client": f"hydradb-cli/{__version__}"}
+
+
 def build_wrapper(
     api_key: str,
     base_url: str | None = None,
@@ -94,6 +104,9 @@ def build_wrapper(
         base_url=base_url or get_base_url(),
         database=database,
         collection=collection,
+        timeout=get_timeout_seconds(),
+        headers=CLIENT_HEADERS,
+        on_response=telemetry.remember_account,
     )
 
 
@@ -110,6 +123,9 @@ def get_wrapper() -> HydraDB:
         database=get_database(),
         collection=get_collection(),
         graph_collection=get_graph_collection(),
+        timeout=get_timeout_seconds(),
+        headers=CLIENT_HEADERS,
+        on_response=telemetry.remember_account,
     )
 
 
@@ -126,41 +142,47 @@ def _extract_error_message(detail: str) -> str:
         return detail
 
 
-def handle_api_error(e: HydraDBClientError) -> None:
-    """Format and print an API error, then exit."""
+_STATUS_LABELS = {
+    401: "Authentication failed",
+    403: "Access denied",
+    404: "Not found",
+    422: "Invalid request",
+    429: "Rate limited",
+    500: "Server error",
+}
+
+_STATUS_HINTS = {
+    401: "Check your API key or run 'hydradb login'.",
+    403: "Your API key may not have permission for this operation.",
+    429: "Wait and try again.",
+}
+
+
+def handle_api_error(e: HydraDBClientError, hint: str | None = None) -> None:
+    """Print an API error with its HTTP status and the server's message, then exit."""
     if e.status_code == 0:
-        print_error(f"Connection error: {e.detail}")
-    elif e.status_code == 401:
-        print_error("Authentication failed. Check your API key or run 'hydradb login'.")
-    elif e.status_code == 403:
-        print_error("Access denied. Your API key may not have permission for this operation.")
-    elif e.status_code == 404:
-        msg = _extract_error_message(e.detail)
-        print_error(f"Not found: {msg}")
-    elif e.status_code == 422:
-        msg = _extract_error_message(e.detail)
-        print_error(f"Invalid request: {msg}")
-    elif e.status_code == 429:
-        print_error("Rate limited. Please wait and try again.")
-    elif e.status_code == 500:
-        msg = _extract_error_message(e.detail)
-        if "tenant collection statistics" in msg.lower():
-            print_error(
-                "Could not retrieve database stats. The database may not exist or the backend is temporarily "
-                "unavailable."
-            )
-        elif "memory service" in msg.lower():
-            print_error("Memory service is temporarily unavailable. Please try again.")
-        else:
-            print_error(f"Server error: {msg}")
-    else:
-        msg = _extract_error_message(e.detail)
-        print_error(f"API error (HTTP {e.status_code}): {msg}")
+        print_error(f"Connection error: {e.detail}", error_class="network_error")
+    billing = billing_message(e)
+    if billing:
+        # A billing refusal (PLAN_LIMITED / DAILY_*): one plain line, no retry hint.
+        print_error(billing, request_id=getattr(e, "request_id", None), error_class="api_error", http_status=402)
+    label = _STATUS_LABELS.get(e.status_code, "API error")
+    msg = _extract_error_message(e.detail)
+    hint = hint or _STATUS_HINTS.get(e.status_code)
+    print_error(
+        " ".join(part for part in (f"{label} (HTTP {e.status_code}):", msg, hint) if part),
+        request_id=getattr(e, "request_id", None),
+        error_class="api_error",
+        http_status=e.status_code,
+    )
 
 
 def handle_network_error(e: httpx.RequestError) -> None:
     """Format and print a network-level error, then exit."""
-    print_error(f"Network error: Unable to reach the HydraDB API. Check your connection and base URL. ({e})")
+    print_error(
+        f"Network error: Unable to reach the HydraDB API. Check your connection and base URL. ({e})",
+        error_class="network_error",
+    )
 
 
 def validate_range(value: float, name: str, low: float, high: float) -> None:
@@ -176,9 +198,26 @@ def require_non_empty(value: str | None, name: str) -> str:
     return value.strip()  # type: ignore[union-attr]
 
 
+def read_stdin_to_eof() -> str | None:
+    """Read piped stdin until the writer closes it, however long that takes.
+
+    For an explicit ``--text -``: the user asked for stdin, so a slow producer
+    (``git log``, ``curl``, an LLM call) must not be cut off. Returns the
+    stripped content, or None when it is empty or unreadable.
+    """
+    try:
+        data = sys.stdin.read()
+    except (OSError, ValueError):
+        return None
+    return data.strip() or None
+
+
 def read_stdin_safe() -> str | None:
     """Read from stdin if data is available, without hanging.
 
+    Only for input the user did NOT ask for (no ``--text``): a caller can leave
+    an open pipe on stdin that never closes, so wait at most 0.1 s for the
+    first byte. An explicit ``--text -`` uses :func:`read_stdin_to_eof`.
     Returns the stripped content or None if nothing is available.
     """
     if sys.stdin.isatty():

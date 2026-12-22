@@ -17,7 +17,7 @@ from hydra_db.errors.not_found_error import NotFoundError
 from hydra_db.types.handler_error_response import HandlerErrorResponse
 
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.hydra.client import _bool_str, _Connectors, _is_envelope, _unwrap
+from hydradb_cli.hydra.client import _bool_str, _Connectors, _is_envelope, _Resource, _split_body, _unwrap
 
 
 def _multipart_fields(request: httpx.Request) -> dict:
@@ -90,6 +90,29 @@ class TestQuery:
         assert body["database"] == "db_test"
         assert body["collection"] == "col_test"
 
+    def test_query_with_titles_uses_raw_v2_body(self, monkeypatch):
+        captured = {}
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="col_test")
+
+        def post(url, **kwargs):
+            captured["url"] = url
+            captured.update(kwargs)
+            return httpx.Response(
+                200,
+                json={"success": True, "data": {"chunks": []}, "meta": {}},
+                request=httpx.Request("POST", url),
+            )
+
+        monkeypatch.setattr(httpx, "post", post)
+        result = w.context.query(query="q", titles=["Smith, John", "Q3 Roadmap.md"])
+
+        assert result == {"chunks": []}
+        assert captured["url"] == "http://test.local/query"
+        assert captured["json"]["titles"] == ["Smith, John", "Q3 Roadmap.md"]
+        assert captured["json"]["database"] == "db_test"
+        assert captured["json"]["collection"] == "col_test"
+        assert captured["headers"]["API-Version"] == "2"
+
 
 class TestIngest:
     def test_ingest_memory_encodes_memories(self):
@@ -116,6 +139,24 @@ class TestIngest:
         assert b'name="app_sources"' not in request.content
         assert b'name="documents"' not in request.content
 
+    def test_ingest_knowledge_text_is_a_knowledge_base_item(self):
+        """OSS-70: an app_knowledge item with no kind is chunked as its raw JSON
+        record, including the acl_* fields the server stamps on it. A
+        knowledge_base item is rendered from its fields, so the text goes in
+        app_fields.body_text and the chunk holds the title and the text only.
+        content.text stays, because inspect returns it as the stored text."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="Q4 pricing", title="Pricing", source_id="k1")
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item == {
+            "id": "k1",
+            "title": "Pricing",
+            "content": {"text": "Q4 pricing"},
+            "app_kind": "knowledge_base",
+            "app_fields": {"body_text": "Q4 pricing"},
+        }
+
     def test_ingest_knowledge_text_preserves_source_id_for_delete(self):
         """`--source-id foo` must survive ingest (app_knowledge `id`) so a later
         delete-by-id addresses the same source."""
@@ -131,15 +172,74 @@ class TestIngest:
         w2.context.delete(ids=["foo"], kind="knowledge")
         assert json.loads(cap_delete["request"].content)["ids"] == ["foo"]
 
-    def test_ingest_many_merges_results(self):
-        # Each file gets one call; results and counts are merged.
+    def test_ingest_knowledge_text_sends_the_acl_on_the_item(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1", acl=["alice@corp.com", "__public__"])
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item["acl"] == ["alice@corp.com", "__public__"]
+
+    def test_ingest_knowledge_text_without_acl_omits_it(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.ingest(kind="knowledge", text="report", source_id="k1")
+        assert "acl" not in json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+
+    @pytest.mark.parametrize(
+        "kwargs", [{"kind": "memory", "text": "x"}, {"kind": "knowledge", "documents": ("a.txt", b"a", None)}]
+    )
+    def test_ingest_refuses_an_acl_the_form_cannot_carry(self, kwargs):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        with pytest.raises(ValueError, match="knowledge text"):
+            w.context.ingest(acl=["alice@corp.com"], **kwargs)
+        assert "request" not in captured
+
+
+class TestUpdate:
+    def test_update_patches_the_metadata_route_with_the_whole_acl(self):
+        captured = {}
         w = _wrapper_with_response(
-            {"success": True, "data": {"success_count": 1, "failed_count": 0, "results": [{"id": "x"}]}, "meta": {}}
+            {"success": True, "data": {"id": "k1", "updated": True}, "meta": {}}, captured=captured
         )
-        docs = [("a.txt", b"aaa", None), ("b.txt", b"bbb", None)]
-        result = w.context.ingest_many(kind="knowledge", documents=docs)
-        assert result["success_count"] == 2
-        assert len(result["results"]) == 2
+        result = w.context.update(id="k1", acl=["alice@corp.com", "bob@corp.com"], collection="c1")
+        req = captured["request"]
+        assert req.method == "PATCH" and req.url.path == "/context/k1/metadata"
+        assert json.loads(req.content) == {
+            "acl": ["alice@corp.com", "bob@corp.com"],
+            "collection": "c1",
+            "database": "db_test",
+        }
+        assert result == {"id": "k1", "updated": True}
+
+    def test_an_empty_acl_is_sent_as_an_empty_list(self):
+        """The API reads [] as private; it must not be dropped as unset."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", acl=[])
+        assert json.loads(captured["request"].content)["acl"] == []
+
+    def test_no_acl_leaves_it_out(self):
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        w.context.update(id="k1", additional_metadata={"team": "atlas"})
+        body = json.loads(captured["request"].content)
+        assert "acl" not in body and body["additional_metadata"] == {"team": "atlas"}
+
+    def test_update_is_sent_once_when_the_api_fails(self):
+        calls = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(500, json={"success": False, "error": {"message": "boom"}})
+
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="c1")
+        w._sdk = _SdkHydraDB(
+            token="x", base_url="http://test.local", httpx_client=httpx.Client(transport=httpx.MockTransport(handler))
+        )
+        with pytest.raises(HydraDBClientError):
+            w.context.update(id="k1", acl=[])
+        assert len(calls) == 1
 
 
 class TestListFlatten:
@@ -238,7 +338,10 @@ class TestConnectors:
 
     def test_delete_resource_passes_both_path_params(self):
         captured = {}
-        w = _wrapper_with_response({}, captured=captured)
+        # The API's answer is a bare object, not an envelope (resourceDeleteResponse
+        # in the API handler). connector_id and resource_id are required in the
+        # SDK model from 2.1.8, so a bare ``{}`` fails to parse there (OSS-186).
+        w = _wrapper_with_response({"connector_id": "c1", "resource_id": "r1", "deleted": True}, captured=captured)
         w.connectors.remove_resource("c1", "r1")
         assert captured["request"].url.path.endswith("/connectors/c1/resources/r1")
 
@@ -250,7 +353,7 @@ class TestConnectors:
         the wrapper.
         """
         captured = {}
-        w = _wrapper_with_response({}, captured=captured)
+        w = _wrapper_with_response({"connector_id": "c1", "updated": True}, captured=captured)
         w.connectors.rotate_credentials("c1", credentials={"access_token": "x"})
         assert captured["request"].url.path.endswith("/connectors/c1/credentials")
 
@@ -448,7 +551,9 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class NewOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, request=None, request_options=None
+            ):
                 seen["called"] = ("new", cid, request)
                 return {}
 
@@ -459,7 +564,7 @@ class TestRotateCredentialsSdkRename:
         seen = {}
 
         class OldOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None):
+            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None, request_options=None):
                 seen["called"] = ("old", cid, request)
                 return {}
 
@@ -476,3 +581,408 @@ class TestRotateCredentialsSdkRename:
             assert "no known credential-rotation method" in str(e)
         else:
             raise AssertionError("expected AttributeError naming the tried spellings")
+
+    def test_sends_the_same_body_when_the_sdk_names_one_field(self):
+        """hydradb-sdk 2.1.8 takes ``refresh_token=`` in place of ``request=<dict>``.
+
+        The body must still be the whole credentials object, and a field the SDK
+        does not name must not be dropped (OSS-169).
+        """
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (cid, refresh_token, request_options)
+                return {}
+
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials(
+            "c1", credentials={"refresh_token": "r", "client_id": "i"}
+        )
+        cid, refresh_token, request_options = seen["called"]
+        assert (cid, refresh_token) == ("c1", "r")
+        assert request_options["additional_body_parameters"] == {"client_id": "i"}
+        assert request_options["max_retries"] == 0
+
+    def test_a_required_field_the_credentials_lack_is_omitted_not_invented(self):
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
+                return {}
+
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials={"access_token": "x"})
+        # ``...`` is the SDK's OMIT value: the field is left out of the body.
+        assert seen["called"] == (..., {"access_token": "x"})
+
+    def test_credential_fields_named_like_call_arguments_stay_in_the_body(self):
+        """A credentials object may hold ``id`` or ``request_options``. On 2.1.8
+        those are the path argument and the transport options, not body fields."""
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, id, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (id, refresh_token, request_options)
+                return {}
+
+        creds = {"refresh_token": "r", "id": "acct-1", "request_options": "x"}
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
+        cid, refresh_token, request_options = seen["called"]
+        assert (cid, refresh_token) == ("c1", "r")
+        assert request_options["additional_body_parameters"] == {"id": "acct-1", "request_options": "x"}
+
+    def test_a_null_credential_field_is_sent_as_null(self):
+        """A null ``refresh_token`` is a value from the user's JSON. On 2.1.8 it
+        must reach the body as null, as on 2.1.7, and not become a missing
+        required keyword (``_invoke`` drops None keywords)."""
+        seen = {}
+
+        class V218:
+            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
+                self, cid, *, refresh_token, request_options=None
+            ):
+                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
+                return {}
+
+        creds = {"refresh_token": None, "access_token": "x"}
+        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
+        assert seen["called"] == (..., {"refresh_token": None, "access_token": "x"})
+
+    def test_installed_sdk_sends_the_credentials_as_the_body(self):
+        captured = {}
+        w = _wrapper_with_response({}, captured=captured)
+        creds = {"refresh_token": "r", "client_id": "i", "id": "acct-1", "request_options": "x"}
+        w.connectors.rotate_credentials("c1", credentials=creds)
+        assert captured["request"].url.path.endswith("/connectors/c1/credentials")
+        assert json.loads(captured["request"].content) == creds
+
+    def test_installed_sdk_sends_a_null_refresh_token_as_null(self):
+        captured = {}
+        w = _wrapper_with_response({}, captured=captured)
+        creds = {"refresh_token": None, "access_token": "x"}
+        w.connectors.rotate_credentials("c1", credentials=creds)
+        assert json.loads(captured["request"].content) == creds
+
+
+class TestSdkRangeCompat:
+    """The CLI accepts ``hydradb-sdk>=2.1.7,<3`` (OSS-169), so the wrapper must
+    send the same request whichever 2.x release is installed."""
+
+    def test_split_body_keeps_a_field_the_sdk_names(self):
+        def ingest(*, database, app_knowledge=None, request_options=None):
+            pass
+
+        assert _split_body(ingest, {"app_knowledge": "[]"}) == ({"app_knowledge": "[]"}, {})
+
+    def test_split_body_moves_a_field_the_sdk_dropped_to_the_extra_body(self):
+        def ingest(*, database, context=None, request_options=None):  # 2.1.8 shape
+            pass
+
+        assert _split_body(ingest, {"app_knowledge": "[]"}) == ({}, {"app_knowledge": "[]"})
+
+    def test_split_body_passes_everything_to_a_kwargs_function(self):
+        def anything(**kwargs):
+            pass
+
+        assert _split_body(anything, {"app_knowledge": "[]"}) == ({"app_knowledge": "[]"}, {})
+
+    def test_app_knowledge_reaches_the_form_when_the_sdk_has_no_keyword(self):
+        """Drive the real multipart path with ``app_knowledge`` removed from the
+        keyword list, as in 2.1.8, whichever SDK release is installed."""
+        captured = {}
+        w = _wrapper_with_response({"success": True, "data": {}, "meta": {}}, captured=captured)
+        real = w._sdk.context.ingest
+
+        def ingest_without_app_knowledge(
+            *,
+            database,
+            collection=None,
+            type=None,
+            memories=None,
+            documents=None,
+            document_metadata=None,
+            upsert=None,
+            request_options=None,
+        ):
+            return real(
+                database=database,
+                collection=collection,
+                type=type,
+                memories=memories,
+                documents=documents,
+                document_metadata=document_metadata,
+                upsert=upsert,
+                request_options=request_options,
+            )
+
+        w._sdk = types.SimpleNamespace(context=types.SimpleNamespace(ingest=ingest_without_app_knowledge))
+        w.context.ingest(kind="knowledge", text="report", source_id="k1")
+        item = json.loads(_multipart_fields(captured["request"])["app_knowledge"])[0]
+        assert item["id"] == "k1"
+
+    def test_a_2xx_body_the_response_model_rejects_is_returned_unwrapped(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body={"success": True, "data": {"database": "d"}, "meta": {}})
+
+        resp = _Resource(object())._invoke(strict)
+        assert _unwrap(resp) == {"database": "d"}
+
+    def test_a_2xx_bare_body_is_returned_as_is(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body={})
+
+        assert _unwrap(_Resource(object())._invoke(strict)) == {}
+
+    def test_a_parsing_error_on_an_error_status_still_raises(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=500, body={"error": "boom"})
+
+        with pytest.raises(HydraDBClientError) as e:
+            _Resource(object())._invoke(strict)
+        assert e.value.status_code == 500
+
+    def test_a_2xx_body_that_is_not_an_object_still_raises(self):
+        from hydra_db.core.parse_error import ParsingError
+
+        def strict(**kwargs):
+            raise ParsingError(status_code=200, body="not json")
+
+        with pytest.raises(HydraDBClientError):
+            _Resource(object())._invoke(strict)
+
+    def test_the_sdk_dependency_is_a_range_not_an_exact_pin(self):
+        import pathlib
+        import re
+
+        text = (pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+        spec = re.search(r'"hydradb-sdk([^"]*)"', text).group(1)
+        assert "==" not in spec
+        assert spec.startswith(">=") and "<3" in spec
+
+
+class TestDeleteCollection:
+    """The hand-rolled DELETE path, exercised directly rather than mocked.
+
+    ``databases.delete_collection`` bypasses the SDK (the pinned version has no
+    such method), so the command-level tests that patch the wrapper never run
+    this code. These do.
+    """
+
+    def _wrapper(self):
+        return HydraDB(token="tok", base_url="http://test.local", database="db_test")
+
+    def test_empty_collection_raises_the_wrapper_error_not_a_type_error(self):
+        # The command layer already rejects an empty collection, so this guard
+        # only fires for direct callers. It still has to raise the wrapper's
+        # own error: a TypeError here would escape handle_api_error and
+        # traceback instead of printing a message.
+        with pytest.raises(HydraDBClientError) as exc:
+            self._wrapper().databases.delete_collection(collection="   ")
+        assert exc.value.status_code == 0
+        assert "collection" in exc.value.detail.lower()
+
+    def test_sends_a_versioned_delete_and_unwraps_the_envelope(self, monkeypatch):
+        seen = {}
+
+        def fake_request(method, url, **kwargs):
+            seen["method"] = method
+            seen["url"] = url
+            seen["headers"] = kwargs.get("headers", {})
+            seen["params"] = kwargs.get("params")
+            return httpx.Response(
+                200,
+                json={"success": True, "data": {"status": "deletion_scheduled"}},
+                request=httpx.Request(method, url),
+            )
+
+        monkeypatch.setattr(httpx, "request", fake_request)
+        out = self._wrapper().databases.delete_collection(database="acme", collection="support")
+
+        assert seen["method"] == "DELETE"
+        assert seen["url"].endswith("/databases/collections")
+        # The fence and its 404 wording live behind API version 2.
+        assert seen["headers"]["API-Version"] == "2"
+        assert seen["headers"]["Authorization"] == "Bearer tok"
+        # Canonical names on the wire. The server's TenantAliases middleware
+        # maps database/collection onto tenant_id/sub_tenant_id, so sending the
+        # canonical pair is correct and keeps the CLI off the deprecated names.
+        assert seen["params"] == {"database": "acme", "collection": "support"}
+        assert out == {"status": "deletion_scheduled"}
+
+    def test_a_fenced_collection_surfaces_the_api_wording(self, monkeypatch):
+        # A collection already being torn down answers 404. The point of
+        # raising HydraDBClientError here is that the API's own message
+        # reaches the user unchanged.
+        def fake_request(method, url, **kwargs):
+            return httpx.Response(
+                404,
+                json={"success": False, "error": {"message": "collection is being deleted"}},
+                request=httpx.Request(method, url),
+            )
+
+        monkeypatch.setattr(httpx, "request", fake_request)
+        with pytest.raises(HydraDBClientError) as exc:
+            self._wrapper().databases.delete_collection(collection="support")
+        assert exc.value.status_code == 404
+        assert "being deleted" in exc.value.detail
+
+    def test_a_transport_failure_is_status_zero(self, monkeypatch):
+        def fake_request(method, url, **kwargs):
+            raise httpx.ConnectError("refused")
+
+        monkeypatch.setattr(httpx, "request", fake_request)
+        with pytest.raises(HydraDBClientError) as exc:
+            self._wrapper().databases.delete_collection(collection="support")
+        assert exc.value.status_code == 0
+
+
+class TestFeedback:
+    """``POST /feedback`` — the raw path, and the guards in front of it."""
+
+    @staticmethod
+    def _submit(**kwargs):
+        """Run ``feedback.submit`` against a mock and return (body, result)."""
+        seen: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["request"] = request
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "recorded": True,
+                        "feedback_id": "fb_1",
+                        "request_id": seen["body"].get("request_id"),
+                    },
+                    "success": True,
+                    "meta": {"request_id": "outer"},
+                },
+            )
+
+        w = _wrapper_with_response({})
+        transport = httpx.MockTransport(handler)
+        with httpx.Client(transport=transport) as client:
+            original = httpx.post
+
+            def fake_post(url, **kw):
+                kw.pop("timeout", None)
+                return client.post(url, **kw)
+
+            httpx.post = fake_post
+            try:
+                result = w.feedback.submit(**kwargs)
+            finally:
+                httpx.post = original
+        return seen, result
+
+    def test_submits_over_the_raw_path_and_unwraps(self):
+        seen, result = self._submit(request_id="r1", feedback="useful")
+        assert seen["request"].url.path == "/feedback"
+        # CONTRACT §2 rule 6 — the raw path must send the version header too.
+        assert seen["request"].headers["API-Version"] == "2"
+        assert result == {"recorded": True, "feedback_id": "fb_1", "request_id": "r1"}
+
+    def test_request_id_actually_reaches_the_wire(self):
+        """The whole point of the raw path.
+
+        The SDK's generated model is a union of ``{feedback}`` and
+        ``{ground_truth}``; neither branch declares ``request_id``, which is the
+        only key the endpoint correlates on.
+        """
+        seen, _ = self._submit(request_id="r1", feedback="useful")
+        assert seen["body"]["request_id"] == "r1"
+
+    def test_an_answer_and_source_ids_travel_together(self):
+        """Also impossible through the SDK: ``ground_truth`` is itself a union
+        of ``{answer}`` and ``{source_ids}``, so one branch drops the other."""
+        seen, _ = self._submit(
+            request_id="r1",
+            ground_truth_answer="42",
+            ground_truth_source_ids=["a", "b"],
+        )
+        assert seen["body"]["ground_truth"] == {"answer": "42", "source_ids": ["a", "b"]}
+
+    def test_source_ids_are_trimmed_and_de_duplicated(self):
+        """They are SCORED: the same document twice would weight one piece of
+        evidence as two."""
+        seen, _ = self._submit(request_id="r1", ground_truth_source_ids=[" a ", "a", "b", "", "  "])
+        assert seen["body"]["ground_truth"]["source_ids"] == ["a", "b"]
+
+    def test_rejects_a_submission_with_no_signal(self):
+        with pytest.raises(HydraDBClientError) as exc:
+            self._submit(request_id="r1")
+        assert "--feedback" in str(exc.value)
+
+    def test_rejects_a_blank_request_id(self):
+        with pytest.raises(HydraDBClientError) as exc:
+            self._submit(request_id="   ", feedback="useful")
+        assert "request_id" in str(exc.value)
+
+    def test_caps_ids_only_after_de_duplication(self):
+        """150 ids collapsing to 80 distinct is a request the server accepts, so
+        refusing it locally would be worse than the round trip this avoids."""
+        seen, _ = self._submit(request_id="r1", ground_truth_source_ids=[f"s{i % 80}" for i in range(150)])
+        assert len(seen["body"]["ground_truth"]["source_ids"]) == 80
+
+        with pytest.raises(HydraDBClientError) as exc:
+            self._submit(request_id="r1", ground_truth_source_ids=[f"s{i}" for i in range(101)])
+        assert "100" in str(exc.value)
+
+    def test_source_defaults_to_user_not_the_servers_default(self):
+        """A person at a terminal is a user; the MCP client says 'agent'
+        because its caller is always a model. The row records which."""
+        seen, _ = self._submit(request_id="r1", feedback="useful")
+        assert seen["body"]["source"] == "user"
+
+        seen, _ = self._submit(request_id="r1", feedback="useful", source="agent")
+        assert seen["body"]["source"] == "agent"
+
+
+class TestQueryRequestId:
+    """``context.query`` has to surface ``meta.request_id``.
+
+    ``_unwrap`` returns ``.data`` and drops ``meta``, so without this the id is
+    gone before any caller sees it and ``hydradb feedback`` has nothing to
+    attach to — the feedback command would ship unusable.
+    """
+
+    def test_query_carries_the_request_id_into_its_payload(self):
+        w = _wrapper_with_response(
+            {
+                "data": {"chunks": [{"chunk_content": "x"}]},
+                "success": True,
+                "meta": {"request_id": "rid-123"},
+            }
+        )
+        result = w.context.query(query="hello")
+        assert result["request_id"] == "rid-123"
+        assert result["chunks"] == [{"chunk_content": "x"}]
+
+    def test_query_without_a_request_id_gains_no_key(self):
+        """Absent is absent — never invent the one key /feedback correlates on."""
+        w = _wrapper_with_response({"data": {"chunks": []}, "success": True, "meta": {}})
+        assert "request_id" not in w.context.query(query="hello")
+
+    def test_query_never_overwrites_a_payload_request_id(self):
+        """If the server ever puts one in `data`, that one is authoritative."""
+        w = _wrapper_with_response(
+            {
+                "data": {"chunks": [], "request_id": "from-data"},
+                "success": True,
+                "meta": {"request_id": "from-meta"},
+            }
+        )
+        assert w.context.query(query="hello")["request_id"] == "from-data"

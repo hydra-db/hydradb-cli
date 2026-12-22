@@ -68,7 +68,7 @@ def spinner(message: str):
     if _output_format == "json" or not console.is_terminal:
         yield
     else:
-        with console.status(f"[dim]{message}[/dim]", spinner="dots"):
+        with console.status(f"[dim]{escape(message)}[/dim]", spinner="dots"):
             yield
 
 
@@ -80,22 +80,51 @@ def print_json(data: Any) -> None:
 def print_success(message: str) -> None:
     """Print a success message with a checkmark in human mode."""
     if _output_format != "json":
-        console.print(f"  [hydra.success]\u2713[/hydra.success] {message}")
+        console.print(f"  [hydra.success]\u2713[/hydra.success] {escape(message)}")
 
 
 def print_warning(message: str) -> None:
     """Print a warning message in human mode."""
     if _output_format != "json":
-        console.print(f"  [hydra.warning]![/hydra.warning] {message}")
+        console.print(f"  [hydra.warning]![/hydra.warning] {escape(message)}")
 
 
-def print_error(message: str, exit_code: int = 1) -> None:
-    """Print an error message and exit."""
+class CommandFailed(typer.Exit):
+    """The exit :func:`print_error` raises, with a bounded class of the failure for telemetry."""
+
+    def __init__(self, code: int, error_class: str, http_status: int | None = None):
+        super().__init__(code=code)
+        self.error_class = error_class
+        self.http_status = http_status
+
+
+def print_error(
+    message: str,
+    exit_code: int = 1,
+    request_id: str | None = None,
+    *,
+    error_class: str = "command_error",
+    http_status: int | None = None,
+) -> None:
+    """Print an error message to stderr and exit.
+
+    In json mode the error is a JSON object, still on stderr, so stdout only
+    ever carries a result and ``hydradb -o json ... | jq`` never parses an error.
+    ``request_id`` is the API's id for the failed request: it is added as a
+    ``request_id`` key in json mode and as a ``request id: ...`` line under the
+    message in human mode, so the user has something to quote to support.
+    """
     if _output_format == "json":
-        typer.echo(json.dumps({"success": False, "error": message}))
+        payload: dict[str, Any] = {"success": False, "error": message}
+        if request_id:
+            payload["request_id"] = request_id
+        typer.echo(json.dumps(payload), err=True)
     else:
-        err_console.print(f"  [hydra.error]\u2717 Error:[/hydra.error] {message}")
-    raise typer.Exit(code=exit_code)
+        err_console.print(f"  [hydra.error]\u2717 Error:[/hydra.error] {escape(message)}")
+        if request_id:
+            # Own line, never wrapped, so the id copies whole.
+            err_console.print(f"    [dim]request id: {escape(request_id)}[/dim]", soft_wrap=True)
+    raise CommandFailed(exit_code, error_class, http_status)
 
 
 def print_result(
@@ -134,9 +163,9 @@ def print_table(headers: list[str], rows: list[list[str]]) -> None:
         expand=False,
     )
     for h in headers:
-        table.add_column(h)
+        table.add_column(escape(str(h)))
     for row in rows:
-        table.add_row(*[str(c) for c in row])
+        table.add_row(*[escape(str(c)) for c in row])
     console.print(table)
 
 
@@ -145,14 +174,19 @@ def make_table(
     rows: list[list[str]],
     title: str | None = None,
     border_style: str = "dim",
+    keep_whole: tuple[str, ...] = (),
 ) -> Table:
     """Build a Rich Table without printing it — callers compose into panels etc.
 
-    Cells are escaped, never parsed as markup. Every row this builds is API
+    Cells, column headers, and the title are escaped, never parsed as markup. Every row this builds is API
     data — ids, titles, provider names, Cypher results — and a title like
     "[draft] Q3 plan" would otherwise be read as a style tag and vanish from
     the output. Callers that want styled text use a Panel or a plain string;
     `make_kv_table` deliberately keeps markup, and its callers rely on it.
+
+    Columns named in ``keep_whole`` are never wrapped or cut: an id the user has
+    to copy into another command is useless with a "…" in it. On a narrow
+    terminal the other columns wrap instead.
     """
     table = Table(
         show_header=True,
@@ -160,11 +194,15 @@ def make_table(
         border_style=border_style,
         pad_edge=True,
         expand=False,
-        title=title,
+        title=escape(title) if title is not None else None,
         title_style="bold",
     )
-    for col in columns:
-        table.add_column(col)
+    for i, col in enumerate(columns):
+        if col in keep_whole:
+            width = max([len(col), *(len(str(row[i])) for row in rows)])
+            table.add_column(escape(col), no_wrap=True, min_width=width)
+        else:
+            table.add_column(escape(col))
     for row in rows:
         table.add_row(*[escape(str(c)) for c in row])
     return table
@@ -177,7 +215,7 @@ def make_kv_table(pairs: list[tuple[str, str]], title: str | None = None) -> Tab
         border_style="dim",
         pad_edge=True,
         expand=False,
-        title=title,
+        title=escape(title) if title is not None else None,
         title_style="bold",
     )
     table.add_column("Key", style="cyan", no_wrap=True)
