@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
+from hydradb_cli.cypher import MAX_BODY_BYTES, body_size
 from hydradb_cli.hydra import HydraDBClientError
 from hydradb_cli.main import app
 
@@ -699,6 +700,60 @@ def test_load_refuses_oversized_batches_before_sending_any(tmp_path):
             ["graph", "load", str(path), "--label", "P", "--key", "ext_id", "--chunk", "2000"],
             env=_WIDE,
         )
+
+    assert result.exit_code == 1
+    assert "request cap" in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def _request_size(w, query, rows):
+    return body_size(
+        {
+            "database": w.default_database,
+            "collection": w.default_graph_collection,
+            "query": query,
+            "params": {"rows": rows},
+        }
+    )
+
+
+@pytest.mark.parametrize("text", ["x" * 700, "\u00e9" * 116, "\U0001f600" * 58], ids=["ascii", "two-byte", "emoji"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_load_does_not_refuse_wide_rows_that_only_grouping_put_together(tmp_path, reverse, text):
+    """500 wide rows are over the cap, but each 500 rows of the file are under it."""
+    rows = [{"ext_id": i % 100, "bio" if i % 2 == reverse else "age": i} for i in range(1000)]
+    rows = [{**row, "bio": f"{row['bio']} {text}"} if "bio" in row else row for row in rows]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    sent = _sent(w)
+    assert _request_size(w, sent[0][0], [row for row in rows if "bio" in row]) > MAX_BODY_BYTES
+    assert all(_request_size(w, query, batch) <= MAX_BODY_BYTES for query, batch in sent)
+    assert len(sent) == 3
+    # Each node is in the file 10 times with the same fields, so file order decides its value.
+    for field in ("bio", "age"):
+        assert [row for _, batch in sent for row in batch if field in row] == [row for row in rows if field in row]
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_load_splits_a_group_only_when_the_full_request_is_over_the_cap(tmp_path, over):
+    """The cap is on the whole body: the query, the names and the separators count too."""
+    wide = [{"ext_id": 1, "bio": "x" * 1000}, {"ext_id": 2, "bio": ""}]
+    query = f"{_UPSERT}, n.bio = row.bio"
+    wide[1]["bio"] = "x" * (MAX_BODY_BYTES - _request_size(_wrapper(), query, wide) + over)
+    assert _request_size(_wrapper(), query, wide) == MAX_BODY_BYTES + over
+    narrow = [{"ext_id": 3, "age": 3}, {"ext_id": 4, "age": 4}]
+    result, w = _load(tmp_path, [wide[0], narrow[0], wide[1], narrow[1]], chunk=2)
+
+    assert result.exit_code == 0, result.output
+    assert [batch for _, batch in _sent(w)] == ([[wide[0]], [wide[1]], narrow] if over else [wide, narrow])
+
+
+@pytest.mark.parametrize("chunk", [1, 500])
+@pytest.mark.parametrize("text", ["x" * MAX_BODY_BYTES, "\u00e9" * MAX_BODY_BYTES], ids=["ascii", "two-byte"])
+def test_load_refuses_a_row_that_is_over_the_cap_alone_before_sending_any(tmp_path, text, chunk):
+    rows = [{"ext_id": 1, "age": 1}, {"ext_id": 2, "bio": "b"}, {"ext_id": 3, "age": 3}, {"ext_id": 4, "bio": text}]
+    result, w = _load(tmp_path, rows, chunk=chunk)
 
     assert result.exit_code == 1
     assert "request cap" in _text(result)
