@@ -651,6 +651,11 @@ range. A row whose `id` field differs from `--key` gets a warning: the node id i
 engine stores it, and the newer engine refuses the load with a hint that it needs
 whole-number ids.
 
+`graph load` changes only the fields that a row has. Other properties of the node stay
+as they are. Rows with different fields go in separate requests, so a file with many
+different sets of fields sends more requests. To remove a property, write it as `null`:
+the previous engine removes it, and the newer engine refuses a `null`.
+
 Requests are capped at 256 KiB (enforced locally, before upload) and large result sets
 are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $limit`.
 

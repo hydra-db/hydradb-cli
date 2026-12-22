@@ -393,7 +393,7 @@ def test_load_hint_names_the_rows_loaded_before_the_refused_batch(tmp_path):
     assert result.exit_code == 1
     text = _text(result)
     assert "Other values at row index: 2." in text
-    assert "The first 2 row(s) were loaded." in text
+    assert "2 row(s) were loaded before this batch." in text
     assert w.graph.query.call_count == 2
 
 
@@ -413,15 +413,70 @@ def test_load_gives_no_id_hint_on_an_error_that_is_not_a_refusal(tmp_path):
     assert "whole-number" not in _text(result)
 
 
-def test_load_sends_rows_with_different_fields_and_sets_every_field(tmp_path):
-    """The previous engine stores a missing field as no property; the newer one refuses the batch itself."""
-    result, w = _load(tmp_path, [{"ext_id": 1, "name": "A"}, {"ext_id": 2, "age": 3}])
+def _sent(w):
+    """Each request of a load, as (query, rows)."""
+    return [(c.kwargs["query"], c.kwargs["params"]["rows"]) for c in w.graph.query.call_args_list]
+
+
+_ANN = {"ext_id": 1, "email": "ann@new.com"}
+_BOB = {"ext_id": 2, "age": 31}
+_UPSERT = "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id"
+
+
+@pytest.mark.parametrize("chunk", [1, 500])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_load_sets_only_the_fields_that_a_row_has(tmp_path, reverse, chunk):
+    """A field that the query sets and a row does not have is null, and null removes the stored property."""
+    want = [(f"{_UPSERT}, n.email = row.email", [_ANN]), (f"{_UPSERT}, n.age = row.age", [_BOB])]
+    if reverse:
+        want.reverse()
+    result, w = _load(tmp_path, [rows[0] for _, rows in want], chunk=chunk)
 
     assert result.exit_code == 0, result.output
-    assert w.graph.query.call_args.kwargs["query"] == (
-        "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id, n.name = row.name, "
-        "n.age = row.age"
-    )
+    assert _sent(w) == want
+    assert "Loaded 2 row(s) as (:Person) in 2 batch(es)" in _text(result)
+
+
+def test_load_keeps_a_null_that_is_written_in_the_file(tmp_path):
+    """An explicit null still removes that property, and only from its own row."""
+    rows = [{"ext_id": 1, "age": None}, {"ext_id": 2, "email": "b"}, {"ext_id": 3, "age": 5}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert _sent(w) == [
+        (f"{_UPSERT}, n.age = row.age", [rows[0], rows[2]]),
+        (f"{_UPSERT}, n.email = row.email", [rows[1]]),
+    ]
+
+
+def test_load_puts_rows_with_the_same_fields_in_one_request(tmp_path):
+    """Field order and a separate `id` field, which is not loaded, do not split a request."""
+    rows = [{"ext_id": 1, "a": 1, "b": 1}, {"ext_id": 2, "a": 2}, {"b": 3, "a": 3, "ext_id": 3, "id": 3}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [sent for _, sent in _sent(w)] == [[rows[0], rows[2]], [rows[1]]]
+
+
+@pytest.mark.parametrize("node", [1, "a", ["a"]])
+def test_load_sends_rows_for_the_same_node_in_file_order(tmp_path, node):
+    """The last row for a node wins, so a later row must not join an earlier request."""
+    rows = [{"ext_id": node, "a": 1}, {"ext_id": node, "a": 2, "b": 2}, {"ext_id": node, "a": 3}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [sent for _, sent in _sent(w)] == [[rows[0]], [rows[1]], [rows[2]]]
+
+
+def test_load_hint_names_file_rows_when_the_fields_differ(tmp_path):
+    """Requests do not follow file order here, so the hint must not say "the first N rows"."""
+    rows = [{"ext_id": 1, "a": 1}, {"ext_id": "L2", "b": 1}, {"ext_id": 3, "a": 1}]
+    result, _ = _load(tmp_path, rows, error=[[], HydraDBClientError(400, _STAGING_REFUSAL)])
+
+    assert result.exit_code == 1
+    text = _text(result)
+    assert "Other values at row index: 1." in text
+    assert "2 row(s) were loaded before this batch." in text
 
 
 @pytest.mark.parametrize("value", [None, ["x", "y"]])
