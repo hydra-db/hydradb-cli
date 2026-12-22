@@ -337,6 +337,30 @@ def test_a_login_to_the_same_server_keeps_the_scope(listeners):
     assert "scope_warning" not in json.loads(result.output)
 
 
+@pytest.mark.parametrize(
+    ("a", "b", "same"),
+    [
+        ("https://api.example.com", "https://API.example.com:443/", True),
+        ("http://h:80/v1", "http://u:p@h/v1/", True),
+        ("https://h", "http://h", False),
+        ("https://h", "https://h:8443", False),
+        ("https://h/a", "https://h/b", False),
+        ("https://h", "https://h2", False),
+        ("https://h:bad", "https://h", False),
+    ],
+)
+def test_same_server(a, b, same):
+    assert hydradb_cli.config.same_server(a, b) is same
+
+
+def test_another_spelling_of_the_same_server_keeps_the_scope(listeners):
+    old, _ = listeners
+    _login("--api-key", OLD_KEY, "--base-url", old.url, "--database", "d1", "--collection", "staging")
+    result = _login("-o", "json", "--api-key", KEY, "--base-url", old.url.replace("http://", "HTTP://"))
+    assert (_saved()["database"], _saved()["collection"]) == ("d1", "staging")
+    assert "scope_warning" not in json.loads(result.output)
+
+
 def test_the_first_login_uses_what_config_set_chose(listeners):
     old, _ = listeners
     for key, value in (("base_url", old.url), ("database", "d1")):

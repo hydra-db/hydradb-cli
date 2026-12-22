@@ -16,6 +16,7 @@ import re
 import sys
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import urlsplit
 
 from hydradb_cli.output import hide_secret, print_error
 
@@ -239,6 +240,20 @@ def _clean_url(url: str | None) -> str:
 def shown_url(url: str) -> str:
     """``url`` for display, without the credentials that a ``user:password@`` part holds."""
     return re.sub(r"//[^/]*@", "//***@", url)
+
+
+def same_server(a: str, b: str) -> bool:
+    """Whether two URLs name one server: case, a default port and credentials do not count."""
+
+    def parts(url: str) -> tuple:
+        try:
+            u = urlsplit(url)
+            port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+        except ValueError:
+            return (url,)
+        return u.scheme, u.hostname, port, u.path.rstrip("/")
+
+    return parts(a) == parts(b)
 
 
 def get_base_url() -> str:

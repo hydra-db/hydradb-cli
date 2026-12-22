@@ -18,6 +18,7 @@ from hydradb_cli.config import (
     get_base_url,
     get_full_config,
     login_base_url,
+    same_server,
     save_config,
     saved_server,
     shown_url,
@@ -73,7 +74,7 @@ def login(
         print_error("--base-url cannot be empty.")
     base_url_warning: str | None = None
     previous = saved_server()
-    server_changed = previous is not None and previous != server
+    server_changed = previous is not None and not same_server(previous, server)
     if base_url is None and server_changed:
         base_url_warning = (
             f"The earlier login used {shown_url(previous)}. This login uses {shown_url(server)}. "
@@ -159,7 +160,7 @@ def login(
 
     # The same for the server: the key would go to the one in the environment.
     in_use = get_base_url()
-    if in_use != server:
+    if not same_server(in_use, server):
         base_url_warning = (
             f"The environment sets the server to {shown_url(in_use)} and overrides this login, "
             f"so commands will use {shown_url(in_use)}. "
