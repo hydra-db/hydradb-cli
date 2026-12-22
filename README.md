@@ -346,6 +346,7 @@ Retrieve knowledge or memories — the single entry point for search.
 | `--graph-context` / `--no-graph-context` | Include knowledge graph relations |
 | `--context` | Additional context to guide retrieval |
 | `--title` | Exact document title to search inside; repeat the flag for multiple titles |
+| `--acl` | Principal to answer as, repeatable. Defaults to `HYDRADB_ACL`. Omit both to search everything the API key can reach. A blank value is an error |
 
 ```bash
 hydradb query "What did the team say about pricing?"
@@ -469,6 +470,10 @@ one of `--acl`, `--private` and `--public`. An item outside the default collecti
 `--collection`. `query`, `list`, `inspect`, `relations` and `subgraph` take the same `--acl`
 to answer as those principals.
 
+On those reads, a blank `--acl` (`--acl ""`, for example from an unset shell variable) fails with
+exit code 1, because the API reads it as no filter. A `HYDRADB_ACL` that is set but blank fails
+in the same way when `--acl` is omitted. To read with no filter, omit `--acl` and unset `HYDRADB_ACL`.
+
 ---
 
 ### list / inspect / relations / subgraph / verify
@@ -477,10 +482,10 @@ Browse and read back what you have stored.
 
 | Command | What it does | Key options |
 |---------|--------------|-------------|
-| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size` |
-| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`) |
-| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit` |
-| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources` |
+| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size`, `--acl` |
+| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`), `--acl` |
+| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit`, `--acl` |
+| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources`, `--acl` |
 | `verify <ids...>` | Checks indexing progress of uploaded sources | — |
 
 ```bash
@@ -783,6 +788,7 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_API_KEY` | API key (overrides config file) | `HYDRA_DB_API_KEY` |
 | `HYDRADB_DATABASE` | Default database (overrides config file) | `HYDRA_DB_TENANT_ID` |
 | `HYDRADB_COLLECTION` | Default collection (overrides config file) | `HYDRA_DB_SUB_TENANT_ID` |
+| `HYDRADB_ACL` | Default `--acl` principals for reads, separated by commas or spaces. `--acl` on the command line wins. Set but blank is an error; unset it to read with no filter | — |
 | `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`) | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
 | `HYDRADB_OUTPUT` | Default output format — `human` or `json` | — |
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |

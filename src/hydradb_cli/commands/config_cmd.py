@@ -13,7 +13,7 @@ from hydradb_cli.output import (
     print_result,
     warn_deprecated,
 )
-from hydradb_cli.utils.common import mask_api_key
+from hydradb_cli.utils.common import format_acl, mask_api_key
 
 app = typer.Typer(help="View and manage CLI configuration.")
 
@@ -66,6 +66,7 @@ def show() -> None:
 
     collection = cfg.get("sub_tenant_id")
     pairs.append(("collection", collection or "[dim](not set)[/dim]"))
+    pairs.append(("acl", format_acl(cfg)))
     pairs.append(("base_url", cfg["base_url"]))
     pairs.append(("config_file", cfg["config_file"]))
 

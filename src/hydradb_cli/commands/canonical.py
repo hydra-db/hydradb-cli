@@ -19,7 +19,14 @@ from rich.panel import Panel
 from hydradb_cli.commands import _impl
 from hydradb_cli.config import get_full_config
 from hydradb_cli.output import console, make_kv_table, print_error, print_json, spinner
-from hydradb_cli.utils.common import mask_api_key, read_stdin_safe, read_stdin_to_eof, resolve_scope_flags
+from hydradb_cli.utils.common import (
+    ACL_READ_HELP,
+    format_acl,
+    mask_api_key,
+    read_stdin_safe,
+    read_stdin_to_eof,
+    resolve_scope_flags,
+)
 
 database_app = typer.Typer(help="Manage [bold]databases[/bold] (create, delete, list, collections, stats, readiness).")
 
@@ -67,11 +74,7 @@ def query(
         "--title",
         help="Exact document title to search inside; repeat for multiple titles.",
     ),
-    acl: list[str] | None = typer.Option(
-        None,
-        "--acl",
-        help="Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Restricts results to documents whose access list admits one of them. Omit to search everything the API key can reach.",
-    ),
+    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_READ_HELP),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -274,11 +277,7 @@ def list_items(
     ),
     page: int | None = typer.Option(None, "--page", help="Page number (1-indexed)."),
     page_size: int | None = typer.Option(None, "--page-size", help="Items per page (1-100)."),
-    acl: list[str] | None = typer.Option(
-        None,
-        "--acl",
-        help="Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Restricts results to documents whose access list admits one of them. Omit to search everything the API key can reach.",
-    ),
+    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_READ_HELP),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -294,11 +293,7 @@ def list_items(
 def inspect(
     source_id: str = typer.Argument(help="Source ID to inspect."),
     mode: str = typer.Option("content", "--mode", help="Fetch mode: 'content', 'url', or 'both'."),
-    acl: list[str] | None = typer.Option(
-        None,
-        "--acl",
-        help="Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Restricts results to documents whose access list admits one of them. Omit to search everything the API key can reach.",
-    ),
+    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_READ_HELP),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -338,11 +333,7 @@ def relations(
         None, "--kind", help="Corpus: 'memory', 'knowledge', or 'all'. Omit to check both ('all')."
     ),
     limit: int | None = typer.Option(None, "--limit", help="Maximum number of relations to return."),
-    acl: list[str] | None = typer.Option(
-        None,
-        "--acl",
-        help="Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). Restricts results to documents whose access list admits one of them. Omit to search everything the API key can reach.",
-    ),
+    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_READ_HELP),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -360,11 +351,7 @@ def subgraph(
     kind: str | None = typer.Option(None, "--kind", help="Corpus: 'knowledge' (default) or 'memory'."),
     depth: int | None = typer.Option(None, "--depth", help="Hops to traverse (1–10; server default 5)."),
     max_sources: int | None = typer.Option(None, "--max-sources", help="Cap on members returned (server default 200)."),
-    acl: list[str] | None = typer.Option(
-        None,
-        "--acl",
-        help="Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). The subgraph contains only items those principals may see. Omit to search everything the API key can reach.",
-    ),
+    acl: list[str] | None = typer.Option(None, "--acl", help=ACL_READ_HELP),
     database: str | None = typer.Option(None, "--database", "-d", help="Database. Uses default if not specified."),
     collection: str | None = typer.Option(None, "--collection", help="Collection."),
     tenant_id: str | None = typer.Option(None, "--tenant-id", hidden=True),
@@ -440,6 +427,7 @@ def doctor() -> None:
     )
     if cfg.get("sub_tenant_id"):
         pairs.append(("Collection", cfg["sub_tenant_id"]))
+    pairs.append(("ACL", format_acl(cfg)))
     pairs.append(("Base URL", cfg["base_url"]))
     if reachable is True:
         pairs.append(("Reachable", "[green]yes[/green]"))

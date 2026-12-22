@@ -9,6 +9,7 @@ import typer
 import hydradb_cli.config
 from hydradb_cli.config import (
     DEFAULT_BASE_URL,
+    ENV_ACL,
     ENV_API_KEY,
     ENV_BASE_URL,
     ENV_SUB_TENANT_ID,
@@ -17,6 +18,7 @@ from hydradb_cli.config import (
     clear_config,
     database_env_var,
     database_env_vars,
+    get_acl,
     get_api_key,
     get_base_url,
     get_full_config,
@@ -41,6 +43,7 @@ def clean_config(tmp_path, monkeypatch):
         ENV_TENANT_ID,
         ENV_SUB_TENANT_ID,
         ENV_BASE_URL,
+        ENV_ACL,
         "HYDRADB_TENANT_ID",
         "HYDRADB_SUB_TENANT_ID",
         "HYDRADB_API_URL",
@@ -370,6 +373,30 @@ class TestDatabaseSourceNamesTheVariable:
         cfg = get_full_config()
         assert cfg["tenant_id"] == "extra-db"
         assert cfg["database_source"] == "env: HYDRA_DB_TEST_DATABASE"
+
+
+class TestAclEnv:
+    @pytest.mark.parametrize(
+        ("raw", "principals"),
+        [
+            (None, None),
+            ("alice@corp.com", ["alice@corp.com"]),
+            ("alice@corp.com,group:google:eng@corp.com", ["alice@corp.com", "group:google:eng@corp.com"]),
+            ("alice@corp.com bob@corp.com", ["alice@corp.com", "bob@corp.com"]),
+            (" alice@corp.com, bob@corp.com, ", ["alice@corp.com", "bob@corp.com"]),
+            # Set but blank stays distinct from unset, so that the reads can refuse it.
+            ("", []),
+            ("  ", []),
+            (" , ", []),
+        ],
+    )
+    def test_principals_and_source(self, clean_config, monkeypatch, raw, principals):
+        if raw is not None:
+            monkeypatch.setenv(ENV_ACL, raw)
+        assert get_acl() == principals
+        cfg = get_full_config()
+        assert cfg["acl"] == principals
+        assert cfg["acl_source"] == ("none" if raw is None else "env")
 
 
 class TestCorruptConfig:

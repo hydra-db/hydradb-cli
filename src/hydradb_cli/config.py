@@ -12,6 +12,7 @@ its canonical replacement. The canonical name wins when both are set.
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -23,6 +24,7 @@ ENV_API_KEY = "HYDRADB_API_KEY"
 ENV_DATABASE = "HYDRADB_DATABASE"
 ENV_COLLECTION = "HYDRADB_COLLECTION"
 ENV_BASE_URL = "HYDRADB_BASE_URL"
+ENV_ACL = "HYDRADB_ACL"
 # Graph (BYOG) scope. A graph collection is a different namespace from a
 # context collection, so it is configured separately and never falls back to
 # HYDRADB_COLLECTION — Cypher aimed at the wrong one reads an empty graph
@@ -167,6 +169,19 @@ def get_graph_collection() -> str:
     return _read_config_file().get("graph_collection") or DEFAULT_GRAPH_COLLECTION
 
 
+def get_acl() -> list[str] | None:
+    """Default principals to answer as, from ``HYDRADB_ACL`` (comma- or whitespace-separated).
+
+    ``None`` when the variable is not set. ``[]`` when it is set but holds no
+    principal: ``resolve_acl`` refuses that, because a blank value must not
+    read as "no filter". So this does not use ``_env``, which treats both alike.
+    """
+    raw = os.environ.get(ENV_ACL)
+    if raw is None:
+        return None
+    return [p for p in re.split(r"[,\s]+", raw) if p]
+
+
 # Historical names kept as thin aliases so existing call sites keep working.
 def get_tenant_id() -> str | None:
     """Deprecated internal alias for :func:`get_database`."""
@@ -253,15 +268,18 @@ def get_full_config() -> dict:
     """Return the resolved config (env vars override file values)."""
     file_cfg = _read_config_file()
     db_env_var = database_env_var()
+    acl = get_acl()
     db_in_file = bool(file_cfg.get("database") or file_cfg.get("tenant_id"))
     return {
         "api_key": get_api_key(),
         "tenant_id": get_database(),
         "sub_tenant_id": get_collection(),
+        "acl": acl,
         "base_url": get_base_url(),
         "config_file": str(CONFIG_FILE),
         "api_key_source": "env" if _env(ENV_API_KEY) else ("file" if file_cfg.get("api_key") else "none"),
         "tenant_id_source": "env" if db_env_var else ("file" if db_in_file else "none"),
         # Like `tenant_id_source`, but names the variable, e.g. "env: HYDRADB_DATABASE".
         "database_source": f"env: {db_env_var}" if db_env_var else ("file" if db_in_file else "none"),
+        "acl_source": "none" if acl is None else "env",
     }
