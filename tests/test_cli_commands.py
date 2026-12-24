@@ -27,6 +27,7 @@ _HYDRA_ENV_VARS = (
     "HYDRADB_API_KEY",
     "HYDRADB_DATABASE",
     "HYDRADB_COLLECTION",
+    "HYDRADB_ACL",
     "HYDRADB_BASE_URL",
     "HYDRADB_OUTPUT",
     "HYDRADB_TENANT_ID",
@@ -2945,6 +2946,92 @@ class TestReadsDefaultToBothKinds:
 
 
 # ── OSS-155: delete finds the kind; errors carry the request id ──────────────
+
+
+class TestReadAcl:
+    """Who a read answers as. A blank principal must never reach the API, which reads it as no filter."""
+
+    # command line -> the wrapper method that it calls
+    READS = {
+        "query": (["query", "q"], "context.query"),
+        "list": (["list"], "context.list"),
+        "inspect": (["inspect", "s1"], "context.inspect"),
+        "relations": (["relations", "s1", "--kind", "knowledge"], "context.relations"),
+        "subgraph": (["subgraph", "s1"], "context.subgraph"),
+        "recall full": (["recall", "full", "q"], "context.query"),
+        "recall preferences": (["recall", "preferences", "q"], "context.query"),
+        "recall keyword": (["recall", "keyword", "q"], "context.query"),
+        "memories list": (["memories", "list"], "context.list"),
+        "fetch content": (["fetch", "content", "s1"], "context.inspect"),
+        "fetch sources": (["fetch", "sources"], "context.list"),
+        "fetch relations": (["fetch", "relations", "s1", "--is-knowledge"], "context.relations"),
+    }
+
+    @staticmethod
+    def _run(argv, method):
+        """Run a read; returns the result and the wrapper method it should call."""
+        _auth()
+        w = _wrapper(**{method: {}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, argv, env=_WIDE)
+        return result, getattr(w.context, method.split(".")[1])
+
+    @pytest.mark.parametrize("env", [None, "alice@corp.com"])
+    @pytest.mark.parametrize("values", [[""], ["  "], [","], [" , "], ["bob@corp.com", ""], ["", "bob@corp.com"]])
+    @pytest.mark.parametrize("read", READS)
+    def test_blank_flag_is_refused(self, monkeypatch, read, values, env):
+        if env:
+            monkeypatch.setenv("HYDRADB_ACL", env)
+        argv, method = self.READS[read]
+        result, call = self._run([*argv, *(arg for v in values for arg in ("--acl", v))], method)
+        assert result.exit_code == 1
+        assert "--acl cannot be blank" in _flat(result.output)
+        call.assert_not_called()
+
+    @pytest.mark.parametrize("raw", ["", "  ", " , "])
+    @pytest.mark.parametrize("read", READS)
+    def test_blank_env_is_refused(self, monkeypatch, read, raw):
+        monkeypatch.setenv("HYDRADB_ACL", raw)
+        result, call = self._run(*self.READS[read])
+        assert result.exit_code == 1
+        assert "HYDRADB_ACL is set but blank" in _flat(result.output)
+        call.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("env", "flags", "sent"),
+        [
+            (None, [], None),
+            ("alice@corp.com, eng@corp.com", [], ["alice@corp.com", "eng@corp.com"]),
+            ("alice@corp.com", ["--acl", "bob@corp.com"], ["bob@corp.com"]),
+            ("", ["--acl", "bob@corp.com"], ["bob@corp.com"]),
+        ],
+        ids=["unset_is_no_filter", "env_is_the_default", "flag_wins", "flag_wins_over_blank_env"],
+    )
+    @pytest.mark.parametrize("read", READS)
+    def test_principals_sent(self, monkeypatch, read, env, flags, sent):
+        if env is not None:
+            monkeypatch.setenv("HYDRADB_ACL", env)
+        argv, method = self.READS[read]
+        result, call = self._run([*argv, *flags], method)
+        assert result.exit_code == 0, result.output
+        assert call.call_args.kwargs["acl"] == sent
+
+    @pytest.mark.parametrize("read", READS)
+    def test_help_names_the_variable(self, read):
+        assert "HYDRADB_ACL" in _help_text(*read.split())
+
+    @pytest.mark.parametrize(
+        ("raw", "shown"),
+        [(None, "(not set)"), ("alice@corp.com", "alice@corp.com (env)"), ("", "HYDRADB_ACL is set but blank")],
+    )
+    @pytest.mark.parametrize("command", [["doctor"], ["whoami"], ["config", "show"]])
+    def test_config_displays_show_the_default(self, monkeypatch, command, raw, shown):
+        if raw is not None:
+            monkeypatch.setenv("HYDRADB_ACL", raw)
+        result, _ = self._run(command, "databases.readiness")
+        assert result.exit_code == 0, result.output
+        row = next(line for line in _lines(result) if line.strip("│ ").lower().startswith("acl"))
+        assert shown in row
 
 
 def _listing(knowledge=(), memory=()):

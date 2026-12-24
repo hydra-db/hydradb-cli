@@ -22,7 +22,7 @@ import json
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from hydra_db import HydraDB as _SdkHydraDB
@@ -87,13 +87,100 @@ def _unwrap_payload(body: Any) -> Any:
     return body if body is not None else {}
 
 
+def _json_body_or_none(response: httpx.Response) -> Any:
+    """The response's parsed JSON body, or ``None`` when there is nothing to parse.
+
+    A best-effort read, for a caller that only wants what a body may *carry* on a
+    response it is rejecting anyway — the request id in ``meta``. An empty body
+    and a non-JSON one (a login portal's HTML page) are both ``None`` here rather
+    than an error. :func:`_read_body` is the strict reader, and it is the one that
+    decides what a body means.
+    """
+    if not response.content:
+        return None
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _redirect_origin(location: str | None) -> str | None:
+    """The scheme and host of a redirect's ``Location``, or ``None`` when it names no host.
+
+    The origin is the only part of a ``Location`` that is safe to report, and it
+    is reported because the host is what makes a redirect fixable: the base URL
+    is nearly always the problem. Everything else is dropped rather than echoed.
+    ``Location`` is written by whatever answered — a proxy, a login portal — and
+    its userinfo, path, query and fragment can carry a token or a session id
+    into a terminal, a CI log or a pasted bug report (CWE-209). A relative
+    ``/login`` names no host of its own, so there is nothing to report.
+
+    ``None`` covers every form this reader will not vouch for: a missing header,
+    a relative target, and a ``Location`` it cannot parse (an invalid port or a
+    malformed IPv6 literal), which must not become an error of its own.
+    """
+    if not location:
+        return None
+    try:
+        parts = urlsplit(location)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    origin = f"{parts.scheme}://{host}" if parts.scheme else host
+    return f"{origin}:{port}" if port else origin
+
+
 def _read_body(response: httpx.Response) -> Any:
     """The parsed JSON body of a request the wrapper sends itself.
 
     Raises :class:`HydraDBClientError` with the server's message on an error
     status. A success that is not JSON raises too, naming what came back: a
-    proxy can answer 200 with an HTML page, and that page is not a result.
+    proxy can answer 200 with an HTML page, and that page is not a result. So
+    does any 3xx.
     """
+    # httpx does not follow redirects, so a moved endpoint, a login portal or a
+    # proxy in front of the API hands the 3xx back as the response. Its body is
+    # often empty and sometimes JSON, either of which used to pass for a
+    # successful empty result: `graph load` counted the batch as loaded and a
+    # query answered "nothing found". Naming the target is what makes it
+    # fixable — the base URL is nearly always the problem — but only its origin
+    # is named, never the whole `Location` (:func:`_redirect_origin`).
+    #
+    # Reject every 3xx, not only the ones httpx calls a redirect: a 304 answers
+    # with neither a result nor a Location, and that is as wrong an answer as a
+    # login portal. The status range is the test — `is_redirect` means "3xx"
+    # rather than "has a target" (its docs point at `has_redirect_location` for
+    # that), and its exact semantics are not pinned across httpx>=0.24, which
+    # pyproject allows. A 3xx with no Location has no target to name, so it says
+    # what it is instead.
+    if 300 <= response.status_code < 400:
+        location = response.headers.get("location")
+        origin = _redirect_origin(location)
+        if origin:
+            detail = f"Unexpected redirect to {origin}. Check the base URL (it should be https://, with no redirect)."
+        elif location:
+            # A `Location` that names no host this reader will vouch for — a
+            # relative `/login`, or one it cannot parse. It is still a redirect,
+            # so "no Location header" would be a lie about what came back.
+            detail = (
+                f"Unexpected redirect (HTTP {response.status_code}) to a location without a host."
+                " Check the base URL and any proxy in front of the API."
+            )
+        else:
+            detail = (
+                f"Unexpected 3xx response (HTTP {response.status_code}) with no Location header."
+                " Check the base URL and any proxy in front of the API."
+            )
+        # Read the body for the request id only. `x-request-id` is not the only
+        # place the API puts it: a JSON body carries the same id in
+        # `meta.request_id`, and rejecting the redirect before looking leaves
+        # support with nothing to search on. Reading it is not honouring it — the
+        # body never becomes a result on this path.
+        raise HydraDBClientError(
+            response.status_code, detail, request_id_from(response.headers, _json_body_or_none(response))
+        )
     try:
         body = response.json() if response.content else None
     except ValueError:
@@ -1163,7 +1250,10 @@ class HydraDB:
         if not db or not str(db).strip():
             raise HydraDBClientError(
                 0,
-                "No database specified. Use --database or run 'hydradb config set tenant_id <id>'.",
+                # `database` is the canonical spelling (CONTRACT §1). Suggesting
+                # the deprecated `tenant_id` sent people to a name the rest of
+                # the CLI no longer documents.
+                "No database specified. Use --database or run 'hydradb config set database <id>'.",
             )
         return db
 

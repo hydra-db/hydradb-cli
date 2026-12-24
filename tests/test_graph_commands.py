@@ -11,13 +11,15 @@ import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
 import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
-from hydradb_cli.hydra import HydraDBClientError
+from hydradb_cli.cypher import MAX_BODY_BYTES, body_size
+from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.main import app
 
 runner = CliRunner()
@@ -26,6 +28,7 @@ _HYDRA_ENV_VARS = (
     "HYDRADB_API_KEY",
     "HYDRADB_DATABASE",
     "HYDRADB_COLLECTION",
+    "HYDRADB_ACL",
     "HYDRADB_GRAPH_COLLECTION",
     "HYDRADB_BASE_URL",
     "HYDRADB_OUTPUT",
@@ -392,7 +395,7 @@ def test_load_hint_names_the_rows_loaded_before_the_refused_batch(tmp_path):
     assert result.exit_code == 1
     text = _text(result)
     assert "Other values at row index: 2." in text
-    assert "The first 2 row(s) were loaded." in text
+    assert "2 row(s) were loaded before this batch." in text
     assert w.graph.query.call_count == 2
 
 
@@ -412,15 +415,113 @@ def test_load_gives_no_id_hint_on_an_error_that_is_not_a_refusal(tmp_path):
     assert "whole-number" not in _text(result)
 
 
-def test_load_sends_rows_with_different_fields_and_sets_every_field(tmp_path):
-    """The previous engine stores a missing field as no property; the newer one refuses the batch itself."""
-    result, w = _load(tmp_path, [{"ext_id": 1, "name": "A"}, {"ext_id": 2, "age": 3}])
+def _sent(w):
+    """Each request of a load, as (query, rows)."""
+    return [(c.kwargs["query"], c.kwargs["params"]["rows"]) for c in w.graph.query.call_args_list]
+
+
+_ANN = {"ext_id": 1, "email": "ann@new.com"}
+_BOB = {"ext_id": 2, "age": 31}
+_UPSERT = "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id"
+
+
+@pytest.mark.parametrize("chunk", [1, 500])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_load_sets_only_the_fields_that_a_row_has(tmp_path, reverse, chunk):
+    """A field that the query sets and a row does not have is null, and null removes the stored property."""
+    want = [(f"{_UPSERT}, n.email = row.email", [_ANN]), (f"{_UPSERT}, n.age = row.age", [_BOB])]
+    if reverse:
+        want.reverse()
+    result, w = _load(tmp_path, [rows[0] for _, rows in want], chunk=chunk)
 
     assert result.exit_code == 0, result.output
-    assert w.graph.query.call_args.kwargs["query"] == (
-        "UNWIND $rows AS row MERGE (n {id: row.ext_id}) SET n:Person, n.ext_id = row.ext_id, n.name = row.name, "
-        "n.age = row.age"
-    )
+    assert _sent(w) == want
+    assert "Loaded 2 row(s) as (:Person) in 2 batch(es)" in _text(result)
+
+
+def test_load_builds_each_query_from_its_own_fields_only(tmp_path):
+    """When every row has its own field, a scan of all the file's fields for each query is quadratic."""
+    lookups = 0
+
+    class Row(dict):
+        def __contains__(self, name):
+            nonlocal lookups
+            lookups += 1
+            return super().__contains__(name)
+
+    rows = [Row({"ext_id": i, f"f{i}": i}) for i in range(300)]
+    with patch("hydradb_cli.commands.graph.json.loads", return_value=rows):
+        result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert _sent(w) == [(f"{_UPSERT}, n.f{i} = row.f{i}", [row]) for i, row in enumerate(rows)]
+    assert lookups <= 5 * len(rows)
+
+
+@pytest.mark.parametrize("key", ["ext_id", "id"])
+def test_load_sets_the_fields_of_a_group_in_the_order_of_its_first_row(tmp_path, key):
+    """The `id` field is never set, and a custom key is stored as a property too."""
+    rows = [{key: 1, "a": 1}, {"c": 2, key: 2, "id": 2, "b": 2}, {"b": 3, "c": 3, key: 3}]
+    result, w = _load(tmp_path, rows, key=key)
+
+    assert result.exit_code == 0, result.output
+    start = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:Person"
+    stored_key = "" if key == "id" else ", n.ext_id = row.ext_id"
+    assert _sent(w) == [
+        (f"{start}{stored_key}, n.a = row.a", [rows[0]]),
+        (f"{start}, n.c = row.c{stored_key}, n.b = row.b", [rows[1], rows[2]]),
+    ]
+
+
+def test_load_checks_the_field_names_of_every_row_before_sending_any(tmp_path):
+    """A field name goes into the query text, also when only the last row has it."""
+    result, w = _load(tmp_path, [{"ext_id": 1, "a": 1}, {"ext_id": 2, "a": 1}, {"ext_id": 3, "a b": 1}])
+
+    assert result.exit_code == 1
+    assert "Invalid property name(s): a b." in _text(result)
+    w.graph.query.assert_not_called()
+
+
+def test_load_keeps_a_null_that_is_written_in_the_file(tmp_path):
+    """An explicit null still removes that property, and only from its own row."""
+    rows = [{"ext_id": 1, "age": None}, {"ext_id": 2, "email": "b"}, {"ext_id": 3, "age": 5}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert _sent(w) == [
+        (f"{_UPSERT}, n.age = row.age", [rows[0], rows[2]]),
+        (f"{_UPSERT}, n.email = row.email", [rows[1]]),
+    ]
+
+
+def test_load_puts_rows_with_the_same_fields_in_one_request(tmp_path):
+    """Field order and a separate `id` field, which is not loaded, do not split a request."""
+    rows = [{"ext_id": 1, "a": 1, "b": 1}, {"ext_id": 2, "a": 2}, {"b": 3, "a": 3, "ext_id": 3, "id": 3}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [sent for _, sent in _sent(w)] == [[rows[0], rows[2]], [rows[1]]]
+
+
+@pytest.mark.parametrize("node", [1, "a", ["a"]])
+def test_load_sends_rows_for_the_same_node_in_file_order(tmp_path, node):
+    """The last row for a node wins, so a later row must not join an earlier request."""
+    rows = [{"ext_id": node, "a": 1}, {"ext_id": node, "a": 2, "b": 2}, {"ext_id": node, "a": 3}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [sent for _, sent in _sent(w)] == [[rows[0]], [rows[1]], [rows[2]]]
+
+
+def test_load_hint_names_file_rows_when_the_fields_differ(tmp_path):
+    """Requests do not follow file order here, so the hint must not say "the first N rows"."""
+    rows = [{"ext_id": 1, "a": 1}, {"ext_id": "L2", "b": 1}, {"ext_id": 3, "a": 1}]
+    result, _ = _load(tmp_path, rows, error=[[], HydraDBClientError(400, _STAGING_REFUSAL)])
+
+    assert result.exit_code == 1
+    text = _text(result)
+    assert "Other values at row index: 1." in text
+    assert "2 row(s) were loaded before this batch." in text
 
 
 @pytest.mark.parametrize("value", [None, ["x", "y"]])
@@ -649,6 +750,104 @@ def test_load_refuses_oversized_batches_before_sending_any(tmp_path):
     w.graph.query.assert_not_called()
 
 
+def _request_size(w, query, rows):
+    return body_size(
+        {
+            "database": w.default_database,
+            "collection": w.default_graph_collection,
+            "query": query,
+            "params": {"rows": rows},
+        }
+    )
+
+
+@pytest.mark.parametrize("text", ["x" * 700, "\u00e9" * 116, "\U0001f600" * 58], ids=["ascii", "two-byte", "emoji"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_load_does_not_refuse_wide_rows_that_only_grouping_put_together(tmp_path, reverse, text):
+    """500 wide rows are over the cap, but each 500 rows of the file are under it."""
+    rows = [{"ext_id": i % 100, "bio" if i % 2 == reverse else "age": i} for i in range(1000)]
+    rows = [{**row, "bio": f"{row['bio']} {text}"} if "bio" in row else row for row in rows]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    sent = _sent(w)
+    assert _request_size(w, sent[0][0], [row for row in rows if "bio" in row]) > MAX_BODY_BYTES
+    assert all(_request_size(w, query, batch) <= MAX_BODY_BYTES for query, batch in sent)
+    assert len(sent) == 3
+    # Each node is in the file 10 times with the same fields, so file order decides its value.
+    for field in ("bio", "age"):
+        assert [row for _, batch in sent for row in batch if field in row] == [row for row in rows if field in row]
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_load_splits_a_group_only_when_the_full_request_is_over_the_cap(tmp_path, over):
+    """The cap is on the whole body: the query, the names and the separators count too."""
+    wide = [{"ext_id": 1, "bio": "x" * 1000}, {"ext_id": 2, "bio": ""}]
+    query = f"{_UPSERT}, n.bio = row.bio"
+    wide[1]["bio"] = "x" * (MAX_BODY_BYTES - _request_size(_wrapper(), query, wide) + over)
+    assert _request_size(_wrapper(), query, wide) == MAX_BODY_BYTES + over
+    narrow = [{"ext_id": 3, "age": 3}, {"ext_id": 4, "age": 4}]
+    result, w = _load(tmp_path, [wide[0], narrow[0], wide[1], narrow[1]], chunk=2)
+
+    assert result.exit_code == 0, result.output
+    assert [batch for _, batch in _sent(w)] == ([[wide[0]], [wide[1]], narrow] if over else [wide, narrow])
+
+
+@pytest.mark.parametrize(
+    "text", ["x" * 140_000, "\u00e9" * 23_000, "\U0001f600" * 12_000], ids=["ascii", "two-byte", "emoji"]
+)
+@pytest.mark.parametrize("ids", [[1, 2, 3, 4], [1, 2, 1, 1]], ids=["distinct", "repeated"])
+def test_load_refuses_a_file_chunk_over_the_cap_that_two_batches_share(tmp_path, ids, text):
+    """Grouping puts the last two rows in different batches, which must not hide that their file chunk is too large."""
+    rows = [{"ext_id": node, "age" if i == 1 else "bio": text if i != 1 else 5} for i, node in enumerate(ids)]
+    result, w = _load(tmp_path, rows, chunk=2)
+
+    assert result.exit_code == 1
+    assert "1 batch(es) exceed the 256 KiB request cap at --chunk 2. Nothing was loaded" in _text(result)
+    w.graph.query.assert_not_called()
+
+    # The advice in the message works, and each node still gets its rows in file order.
+    result, w = _load(tmp_path, rows, chunk=1)
+    assert result.exit_code == 0, result.output
+    sent = [row for _, batch in _sent(w) for row in batch]
+    assert [[row for row in sent if row["ext_id"] == node] for node in set(ids)] == [
+        [row for row in rows if row["ext_id"] == node] for node in set(ids)
+    ]
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_load_checks_the_exact_size_of_a_file_chunk_that_two_batches_share(tmp_path, over):
+    pair = [{"ext_id": 3, "bio": "x" * 1000}, {"ext_id": 4, "bio": ""}]
+    query = f"{_UPSERT}, n.bio = row.bio"
+    pair[1]["bio"] = "x" * (MAX_BODY_BYTES - _request_size(_wrapper(), query, pair) + over)
+    assert _request_size(_wrapper(), query, pair) == MAX_BODY_BYTES + over
+    first, narrow = {"ext_id": 1, "bio": "b"}, {"ext_id": 2, "age": 5}
+    result, w = _load(tmp_path, [first, narrow, *pair], chunk=2)
+
+    assert result.exit_code == over, result.output
+    assert [batch for _, batch in _sent(w)] == ([] if over else [[first, pair[0]], [pair[1]], [narrow]])
+
+
+def test_load_accepts_wide_rows_of_one_node_that_file_order_keeps_apart(tmp_path):
+    """These wide rows can never share a request, so their total size does not matter."""
+    rows = [{"ext_id": 1, "bio": "x" * 140_000}, {"ext_id": 1, "age": 5}, {"ext_id": 1, "bio": "y" * 140_000}]
+    result, w = _load(tmp_path, rows)
+
+    assert result.exit_code == 0, result.output
+    assert [batch for _, batch in _sent(w)] == [[row] for row in rows]
+
+
+@pytest.mark.parametrize("chunk", [1, 500])
+@pytest.mark.parametrize("text", ["x" * MAX_BODY_BYTES, "\u00e9" * MAX_BODY_BYTES], ids=["ascii", "two-byte"])
+def test_load_refuses_a_row_that_is_over_the_cap_alone_before_sending_any(tmp_path, text, chunk):
+    rows = [{"ext_id": 1, "age": 1}, {"ext_id": 2, "bio": "b"}, {"ext_id": 3, "age": 3}, {"ext_id": 4, "bio": text}]
+    result, w = _load(tmp_path, rows, chunk=chunk)
+
+    assert result.exit_code == 1
+    assert "request cap" in _text(result)
+    w.graph.query.assert_not_called()
+
+
 def test_load_rejects_a_missing_file(tmp_path):
     _auth()
     w = _wrapper()
@@ -741,6 +940,45 @@ def test_load_reads_the_file_as_utf8_not_the_locale_encoding(tmp_path):
 
     assert result.exit_code == 0
     assert w.graph.query.call_args.kwargs["params"]["rows"][0]["name"] == "Zoë"
+
+
+@pytest.mark.parametrize(
+    ("status", "kwargs"),
+    [
+        (200, {"text": "<html>captive portal</html>", "headers": {"content-type": "text/html"}}),
+        (301, {"headers": {"Location": "https://elsewhere.example/login"}}),
+        (304, {}),
+    ],
+    ids=["html-200", "redirect-301", "not-modified-304"],
+)
+def test_load_does_not_count_a_batch_the_server_did_not_accept(tmp_path, monkeypatch, status, kwargs):
+    """A proxy's HTML page or a 3xx is not a loaded batch.
+
+    The load counted every batch the request did not raise on, so a captive
+    portal answering 200 (or an empty 301) reported every row as ingested while
+    nothing had been written. A 304 carries no Location and no result either;
+    it is refused the same way. This runs the real wrapper, so the HTTP response
+    travels the same path it does in production.
+    """
+    _auth()
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps([{"ext_id": 1}, {"ext_id": 2}]))
+
+    w = HydraDB(token="test-key", base_url="http://test.local", database="t1", graph_collection="default")
+
+    def fake_request(method, url, **request_kwargs):
+        return httpx.Response(status, request=httpx.Request(method, url), **kwargs)
+
+    monkeypatch.setattr(httpx, "request", fake_request)
+    with patch("hydradb_cli.commands.graph.get_wrapper", return_value=w):
+        result = runner.invoke(
+            app,
+            ["graph", "load", str(path), "--label", "Person", "--key", "ext_id"],
+            env=_WIDE,
+        )
+
+    assert result.exit_code != 0
+    assert "Loaded " not in _text(result)
 
 
 # ── scope ────────────────────────────────────────────────────────────────────

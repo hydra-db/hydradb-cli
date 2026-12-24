@@ -45,6 +45,7 @@ from hydradb_cli.utils.common import (
     handle_api_error,
     handle_network_error,
     require_tenant_id,
+    resolve_acl,
     resolve_sub_tenant_id,
     validate_range,
 )
@@ -198,6 +199,7 @@ def do_query(
             if key not in seen_titles:
                 seen_titles.add(key)
                 clean_titles.append(title)
+    acl = resolve_acl(acl)
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
@@ -1048,6 +1050,7 @@ def do_list(
     if page_size is not None and (page_size < 1 or page_size > 100):
         print_error(f"--page-size must be between 1 and 100, got {page_size}.")
 
+    acl = resolve_acl(acl)
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
@@ -1113,6 +1116,7 @@ def do_inspect(
     if mode not in VALID_FETCH_MODES:
         print_error(f"--mode must be one of: {', '.join(sorted(VALID_FETCH_MODES))}. Got '{mode}'.")
 
+    acl = resolve_acl(acl)
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
@@ -1306,6 +1310,7 @@ def do_relations(
     if limit is not None and limit < 1:
         print_error(f"--limit must be at least 1, got {limit}.")
 
+    acl = resolve_acl(acl)
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
@@ -1378,6 +1383,7 @@ def do_subgraph(
     if max_sources is not None and max_sources < 1:
         print_error(f"--max-sources must be at least 1, got {max_sources}.")
 
+    acl = resolve_acl(acl)
     tid = require_tenant_id(tenant_id)
     stid = resolve_sub_tenant_id(sub_tenant_id)
     wrapper = get_wrapper()
