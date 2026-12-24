@@ -226,7 +226,7 @@ def handle_network_error(e: httpx.RequestError) -> None:
 
 def validate_range(value: float, name: str, low: float, high: float) -> None:
     """Validate a numeric value is within [low, high], or exit with error."""
-    if value < low or value > high:
+    if not (low <= value <= high):
         print_error(f"--{name} must be between {low} and {high}, got {value}")
 
 
