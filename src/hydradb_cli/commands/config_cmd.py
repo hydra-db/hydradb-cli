@@ -3,7 +3,7 @@
 import typer
 from rich.panel import Panel
 
-from hydradb_cli.config import get_full_config, save_config
+from hydradb_cli.config import get_full_config, save_config, validate_base_url
 from hydradb_cli.output import (
     console,
     get_output_format,
@@ -13,7 +13,7 @@ from hydradb_cli.output import (
     print_result,
     warn_deprecated,
 )
-from hydradb_cli.utils.common import format_acl, mask_api_key
+from hydradb_cli.utils.common import base_url_label, format_acl, mask_api_key
 
 app = typer.Typer(help="View and manage CLI configuration.")
 
@@ -67,7 +67,7 @@ def show() -> None:
     collection = cfg.get("sub_tenant_id")
     pairs.append(("collection", collection or "[dim](not set)[/dim]"))
     pairs.append(("acl", format_acl(cfg)))
-    pairs.append(("base_url", cfg["base_url"]))
+    pairs.append(("base_url", base_url_label(cfg)))
     pairs.append(("config_file", cfg["config_file"]))
 
     table = make_kv_table(pairs)
@@ -105,14 +105,19 @@ def set_value(
     if key == "api_key" and not value.strip():
         print_error("API key cannot be empty. Use 'hydradb logout' to remove credentials.")
 
-    if key == "base_url" and not value.strip():
-        print_error("Base URL cannot be empty.")
+    if key == "base_url":
+        if not value.strip():
+            print_error("Base URL cannot be empty.")
+        # The argument is the source, so the error can point at the command that
+        # has to be re-run rather than at a file the user never opened.
+        value = validate_base_url(value, source="'hydradb config set base_url'")
 
     save_config(**{key: value})
 
-    display_value = value
-    if key == "api_key" and len(value) > 12:
-        display_value = f"{value[:8]}...{value[-4:]}"
+    # The shared masker, not a command-local one: `mask_api_key` hides short keys
+    # completely and reveals a fixed few characters at each end of longer ones,
+    # so the echo here discloses no more than `config show` does.
+    display_value = mask_api_key(value) if key == "api_key" else value
 
     result = {"success": True, "key": key, "message": f"Set {key} in config."}
     print_result(

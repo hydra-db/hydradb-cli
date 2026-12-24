@@ -122,9 +122,23 @@ one silently polls the wrong subject. Clients MUST use these names instead:
 | `HYDRADB_DATABASE` | `HYDRADB_TENANT_ID`, `HYDRA_DB_TENANT_ID`, `HYDRA_OPENCLAW_TENANT_ID` |
 | `HYDRADB_COLLECTION` | `HYDRADB_SUB_TENANT_ID`, `HYDRA_DB_SUB_TENANT_ID` |
 | `HYDRADB_BASE_URL` | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
+| `HYDRADB_ALLOW_INSECURE_HTTP` | none (escape hatch, not a config-file key) |
 
 A deprecated alias is honoured but emits exactly one stderr warning per process naming the canonical
 replacement. The canonical name wins if both are set.
+
+**Base URL validation (mandatory for every client):** the bearer token is sent to whatever host
+`base_url` names, so a value from any source — the env var, the config file, a flag — MUST be
+validated before it is stored or used. `https://` is required. `http://` is allowed only for a
+loopback host (`localhost`, `127.0.0.0/8`, `::1`), where the request never leaves the machine; on
+any other host it is refused unless `HYDRADB_ALLOW_INSECURE_HTTP` is truthy for that process, and
+each process that uses the override prints one stderr warning. A value with a `user:pass@` part is
+refused, as is any `?` or `#` anywhere in the value — even with an empty query or fragment — and a
+non-numeric or out-of-range port. A trailing `/` is stripped. The error MUST name the source (the
+variable, the file, or the flag) and the exact fix, and MUST NOT contain the value itself: neither
+the URL nor its userinfo nor any URL-parser exception text, which can quote the netloc. The override
+is read from the environment only and is never written to the config file. `doctor`, `config show`
+and `whoami` MUST flag a resolved base URL that is in force only because of the override.
 
 **Per-client scoping (important):** a client reads the canonical `HYDRADB_*` name plus **only the
 legacy prefix(es) it itself historically shipped** — not every spelling in the table. Concretely:

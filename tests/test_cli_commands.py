@@ -18,6 +18,7 @@ import hydradb_cli.config
 import hydradb_cli.output
 from hydradb_cli.config import save_config
 from hydradb_cli.main import app
+from hydradb_cli.utils.common import mask_api_key
 
 runner = CliRunner()
 
@@ -29,6 +30,7 @@ _HYDRA_ENV_VARS = (
     "HYDRADB_COLLECTION",
     "HYDRADB_ACL",
     "HYDRADB_BASE_URL",
+    "HYDRADB_ALLOW_INSECURE_HTTP",
     "HYDRADB_OUTPUT",
     "HYDRADB_TENANT_ID",
     "HYDRADB_SUB_TENANT_ID",
@@ -57,6 +59,8 @@ def clean_config(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     hydradb_cli.output._warned_deprecations.clear()
     hydradb_cli.config._warned_env_aliases.clear()
+    hydradb_cli.config._warned_insecure_http = False
+    hydradb_cli.output.set_output_format("human")
     yield
 
 
@@ -2340,6 +2344,38 @@ class TestAuthAndConfig:
         assert hydradb_cli.config.get_collection() == "col-b"
         assert "col-b" in runner.invoke(app, ["config", "show"]).output
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "sk-abc12345",  # short: 11 chars, fully hidden by mask_api_key
+            "sk-medium-key-12345",  # medium: 19 chars, 8 of 19 revealed
+        ],
+        ids=["short", "medium"],
+    )
+    def test_config_set_api_key_echoes_no_more_than_the_shared_mask(self, key):
+        """`config set api_key` must mask with mask_api_key, not a command-local rule.
+
+        Its own len>12 mask revealed 12 of a 13-char key, so short and medium
+        keys came back in the terminal almost whole — more than `config show`
+        shows for the same value.
+        """
+        result = runner.invoke(app, ["config", "set", "api_key", key], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.output)
+        assert mask_api_key(key) in out
+        assert key not in out
+        # Masking is display-only: the unmasked key is what gets saved.
+        assert hydradb_cli.config.get_api_key() == key
+
+    def test_config_set_api_key_long_key_shows_prefix_and_suffix(self):
+        """A >=24-char key keeps its first 8 and last 4 characters visible."""
+        key = "sk-live-abcdef1234567890abcd"
+        result = runner.invoke(app, ["config", "set", "api_key", key], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        out = _flat(result.output)
+        assert "sk-live-...abcd" in out
+        assert key not in out
+
     def test_login_database_overrides_stale_deprecated_key(self):
         """A config carrying only the old `tenant_id` must be re-scoped by login."""
         save_config(api_key="k", tenant_id="prod")
@@ -2386,6 +2422,197 @@ class TestAuthAndConfig:
         data = json.loads(result.output)
         assert data["tenant_id"] == "canon-db"
         assert "sub_tenant_id" in data
+
+
+class TestBaseUrlValidationAtTheCli:
+    """Every way of setting a base URL refuses one that would leak the API key.
+
+    The key is sent to this host in an Authorization header, so a plain http://
+    URL hands it to the network. The flag and the config-file key are separate
+    entry points, and a value that slips in through either one is used by every
+    later command.
+    """
+
+    def test_config_set_refuses_plain_http_and_writes_nothing(self):
+        result = runner.invoke(app, ["config", "set", "base_url", "http://api.example.com"], env=_WIDE)
+        assert result.exit_code == 1
+        err = _flat(result.stderr)
+        # The error names the source the user just typed and the way out.
+        assert "config set base_url" in err
+        assert "HYDRADB_ALLOW_INSECURE_HTTP=1" in err
+        assert not hydradb_cli.config.CONFIG_FILE.exists()
+
+    def test_config_set_accepts_https_and_strips_the_slash(self):
+        result = runner.invoke(app, ["config", "set", "base_url", "https://api.example.com/"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert hydradb_cli.config.get_base_url() == "https://api.example.com"
+
+    def test_config_set_accepts_loopback_http(self):
+        result = runner.invoke(app, ["config", "set", "base_url", "http://127.0.0.1:8080"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert hydradb_cli.config.get_base_url() == "http://127.0.0.1:8080"
+
+    def test_login_base_url_is_refused_before_anything_is_sent(self):
+        """The credentials check would itself carry the key to that URL, so refuse first."""
+        with patch("hydradb_cli.commands.auth.build_wrapper") as build:
+            result = runner.invoke(
+                app,
+                [
+                    "login",
+                    "--api-key",
+                    "k-abcdef1234567890",
+                    "--database",
+                    "t1",
+                    "--base-url",
+                    "http://api.example.com",
+                ],
+                env=_WIDE,
+            )
+        assert result.exit_code == 1
+        assert "--base-url" in _flat(result.stderr)
+        build.assert_not_called()
+        assert not hydradb_cli.config.CONFIG_FILE.exists()
+
+    def test_login_base_url_accepts_https(self):
+        w = _wrapper(**{"databases.readiness": {"infra": {"ready_for_ingestion": True}}})
+        with patch("hydradb_cli.commands.auth.build_wrapper", return_value=w):
+            result = runner.invoke(
+                app,
+                [
+                    "login",
+                    "--api-key",
+                    "k-abcdef1234567890",
+                    "--database",
+                    "t1",
+                    "--base-url",
+                    "https://api.example.com/",
+                ],
+                env=_WIDE,
+            )
+        assert result.exit_code == 0, result.output
+        assert hydradb_cli.config.get_base_url() == "https://api.example.com"
+
+    def test_env_var_is_validated_and_names_itself(self):
+        """The env var is set outside the CLI, so every command has to check it."""
+        _auth()
+        result = runner.invoke(app, ["config", "show"], env={**_WIDE, "HYDRADB_BASE_URL": "http://api.example.com"})
+        assert result.exit_code == 1
+        assert "HYDRADB_BASE_URL" in _flat(result.stderr)
+
+    def test_a_hand_edited_config_file_is_validated(self):
+        """A file written by hand (or by an older CLI) still has to pass."""
+        _auth()
+        hydradb_cli.config.CONFIG_FILE.write_text(
+            json.dumps({"api_key": "k-abcdef1234567890", "base_url": "http://api.example.com"})
+        )
+        result = runner.invoke(app, ["config", "show"], env=_WIDE)
+        assert result.exit_code == 1
+        # Rich wraps the long path; compare without whitespace.
+        err = "".join(_ANSI_RE.sub("", result.stderr).split())
+        assert "config.json" in err
+        assert "HYDRADB_ALLOW_INSECURE_HTTP=1" in err
+
+    def test_the_escape_hatch_allows_http_and_warns_once(self, monkeypatch):
+        _auth()
+        monkeypatch.setenv("HYDRADB_ALLOW_INSECURE_HTTP", "1")
+        first = runner.invoke(app, ["config", "set", "base_url", "http://internal.example.com"], env=_WIDE)
+        assert first.exit_code == 0, first.output
+        assert "cleartext" in first.stderr
+        assert hydradb_cli.config.get_base_url() == "http://internal.example.com"
+
+        # Once per process: the warning does not repeat on every later command.
+        second = runner.invoke(app, ["config", "show"], env=_WIDE)
+        assert second.exit_code == 0, second.output
+        assert "cleartext" not in second.stderr
+
+    def test_the_escape_hatch_is_not_written_to_the_config_file(self, monkeypatch):
+        monkeypatch.setenv("HYDRADB_ALLOW_INSECURE_HTTP", "1")
+        result = runner.invoke(app, ["config", "set", "base_url", "http://internal.example.com"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert set(json.loads(hydradb_cli.config.CONFIG_FILE.read_text())) == {"base_url"}
+
+    @pytest.mark.parametrize("command", [["config", "show"], ["doctor"], ["whoami"]])
+    def test_the_insecure_override_is_flagged_in_the_output(self, command, monkeypatch):
+        monkeypatch.setenv("HYDRADB_ALLOW_INSECURE_HTTP", "1")
+        # No default database, so `doctor` does not make a reachability request.
+        save_config(api_key="k-abcdef1234567890", base_url="http://internal.example.com")
+
+        human = runner.invoke(app, command, env=_WIDE)
+        assert human.exit_code == 0, human.output
+        assert "insecure http" in _flat(human.output)
+
+        data = json.loads(runner.invoke(app, ["--output", "json", *command], env=_WIDE).output)
+        assert data["base_url_insecure"] is True
+
+    def test_https_alone_is_never_flagged(self):
+        _auth()
+        result = runner.invoke(app, ["--output", "json", "config", "show"], env=_WIDE)
+        assert json.loads(result.output)["base_url_insecure"] is False
+        assert "insecure" not in _flat(runner.invoke(app, ["config", "show"], env=_WIDE).output)
+
+
+class TestBaseUrlErrorsReachNoLog:
+    """A rejected base URL reaches neither stdout nor stderr, in either mode.
+
+    Both streams get captured — ``-o json`` output by a wrapper script, stderr by
+    CI logs and by whoever the user pastes the failure to — so quoting the value
+    would publish the credential the check exists to keep out of those logs. The
+    value reaches the check by three routes and each is exercised here.
+    """
+
+    LEAKY = [
+        pytest.param("https://user:SECRET@api.hydradb.com", id="userinfo"),
+        pytest.param("https://user:SECRET@api.hydradb.com＃x", id="nfkc-fullwidth-hash"),
+        pytest.param("http://api.example.com/SECRET", id="cleartext-path"),
+    ]
+    MODES = [pytest.param(["--output", "json"], id="json"), pytest.param([], id="text")]
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_config_set_still_names_the_source(self, url, flags):
+        result = runner.invoke(app, [*flags, "config", "set", "base_url", url], env=_WIDE)
+        assert result.exit_code == 1
+        assert "SECRET" not in result.output
+        assert "SECRET" not in result.stderr
+        assert "config set base_url" in _flat(result.stderr)
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_login_refuses_before_anything_is_sent(self, url, flags):
+        with patch("hydradb_cli.commands.auth.build_wrapper") as build:
+            result = runner.invoke(
+                app,
+                [*flags, "login", "--api-key", "k-abcdef1234567890", "--database", "t1", "--base-url", url],
+                env=_WIDE,
+            )
+        assert result.exit_code == 1
+        assert "SECRET" not in result.output
+        assert "SECRET" not in result.stderr
+        assert "--base-url" in _flat(result.stderr)
+        build.assert_not_called()
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_the_reader_commands_leak_neither_stream(self, url, flags, monkeypatch):
+        """doctor, config show and whoami all resolve the URL through the same check."""
+        _auth()
+        monkeypatch.setenv("HYDRADB_BASE_URL", url)
+        for command in (["config", "show"], ["doctor"], ["whoami"]):
+            result = runner.invoke(app, [*flags, *command], env=_WIDE)
+            assert result.exit_code == 1, command
+            assert "SECRET" not in result.output, command
+            assert "SECRET" not in result.stderr, command
+
+    @pytest.mark.parametrize("flags", MODES)
+    @pytest.mark.parametrize("url", LEAKY)
+    def test_a_hand_edited_config_file_leaks_neither_stream(self, url, flags):
+        _auth()
+        hydradb_cli.config.CONFIG_FILE.write_text(json.dumps({"api_key": "k-abcdef1234567890", "base_url": url}))
+        for command in (["config", "show"], ["doctor"], ["whoami"]):
+            result = runner.invoke(app, [*flags, *command], env=_WIDE)
+            assert result.exit_code == 1, command
+            assert "SECRET" not in result.output, command
+            assert "SECRET" not in result.stderr, command
 
 
 class TestWhoamiAndConfigShowNameTheDatabaseVariable:
