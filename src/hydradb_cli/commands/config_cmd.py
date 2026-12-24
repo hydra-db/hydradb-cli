@@ -1,9 +1,10 @@
 """Configuration commands: show, set."""
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 
-from hydradb_cli.config import get_full_config, save_config
+from hydradb_cli.config import clean_api_key, get_base_url, get_full_config, save_config, shown_url
 from hydradb_cli.output import (
     console,
     get_output_format,
@@ -102,7 +103,9 @@ def set_value(
     if key in _DEPRECATED_KEY_ALIASES:
         warn_deprecated(f"config key '{key}'", _DEPRECATED_KEY_ALIASES[key])
 
-    if key == "api_key" and not value.strip():
+    if key == "api_key":
+        value = clean_api_key(value, "the command line")
+    if key == "api_key" and not value:
         print_error("API key cannot be empty. Use 'hydradb logout' to remove credentials.")
 
     if key == "base_url" and not value.strip():
@@ -115,9 +118,15 @@ def set_value(
         display_value = f"{value[:8]}...{value[-4:]}"
 
     result = {"success": True, "key": key, "message": f"Set {key} in config."}
+    server_line = ""
+    if key == "api_key":
+        # Only the key changes here, so name the server that will receive it.
+        result["base_url"] = shown_url(get_base_url())
+        server_line = f"\n  [cyan]Server:[/cyan] {escape(result['base_url'])}"
     print_result(
         result,
         lambda r: (
             f"[green]\u2713[/green] Set [cyan]{key}[/cyan] = [bold]{display_value}[/bold] in ~/.hydradb/config.json"
+            f"{server_line}"
         ),
     )

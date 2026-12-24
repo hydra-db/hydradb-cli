@@ -283,10 +283,10 @@ def _origin(url: str) -> str:
 def _current_binding() -> str | None:
     """The binding for the key and API origin the CLI would use now."""
     names = (config.ENV_API_KEY, *config._DEPRECATED_ENV_ALIASES[config.ENV_API_KEY])
-    api_key = next((os.environ[name] for name in names if os.environ.get(name)), None)
+    api_key = next((os.environ[name] for name in names if os.environ.get(name, "").strip()), None)
     if not api_key:
         api_key = _read_json(config.CONFIG_FILE).get("api_key")
-    return _binding(api_key, _origin(_base_url())) if isinstance(api_key, str) else None
+    return _binding(api_key.strip(), _origin(_base_url())) if isinstance(api_key, str) else None
 
 
 # ── Events ───────────────────────────────────────────────────────────────────

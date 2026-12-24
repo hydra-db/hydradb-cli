@@ -16,8 +16,9 @@ import re
 import sys
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import urlsplit
 
-from hydradb_cli.output import print_error
+from hydradb_cli.output import hide_secret, print_error
 
 # Canonical environment variable names (CONTRACT §1).
 ENV_API_KEY = "HYDRADB_API_KEY"
@@ -57,6 +58,10 @@ CONFIG_DIR = Path.home() / ".hydradb"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 _warned_env_aliases: set[str] = set()
+
+
+# Config-file keys that name a place on one server. They mean nothing on another.
+_SCOPE_KEYS = ("database", "tenant_id", "collection", "sub_tenant_id", "graph_collection")
 
 
 def _warn_env_alias(alias: str, canonical: str) -> None:
@@ -127,9 +132,43 @@ def _write_config_file(data: dict) -> None:
     CONFIG_FILE.chmod(0o600)
 
 
+def clean_api_key(key: str, source: str) -> str:
+    """``key`` without the whitespace around it, or exit with an error when it cannot be a key.
+
+    A ``.env`` file with Windows line ends or a careless paste adds a stray
+    character. The HTTP client refuses such a header and quotes it, key
+    included, so every key is cleaned here before it is used or saved. The
+    error names ``source`` and never shows the key. An all-blank key gives "".
+    """
+    key = key.strip()
+    if not all("!" <= char <= "~" for char in key):
+        print_error(
+            f"The API key from {source} has a space, a control character or a non-ASCII character inside it. "
+            "Copy the key again. The key is not shown here.",
+            error_class="invalid_api_key",
+        )
+    hide_secret(key)
+    return key
+
+
+def api_key_env_var() -> str | None:
+    """Name of the environment variable that sets the API key, or ``None``. A blank one does not count."""
+    names = (ENV_API_KEY, *_DEPRECATED_ENV_ALIASES[ENV_API_KEY])
+    return next((name for name in names if os.environ.get(name, "").strip()), None)
+
+
+def _env_api_key() -> str:
+    name = api_key_env_var()
+    if name is None:
+        return ""
+    if name != ENV_API_KEY:
+        _warn_env_alias(name, ENV_API_KEY)
+    return clean_api_key(os.environ[name], f"the environment ({name})")
+
+
 def get_api_key() -> str | None:
     """Get API key from env var or config file."""
-    return _env(ENV_API_KEY) or _read_config_file().get("api_key")
+    return _env_api_key() or clean_api_key(str(_read_config_file().get("api_key") or ""), str(CONFIG_FILE)) or None
 
 
 def get_database() -> str | None:
@@ -193,12 +232,73 @@ def get_sub_tenant_id() -> str | None:
     return get_collection()
 
 
+def _clean_url(url: str | None) -> str:
+    """``url`` without the whitespace around it and the slashes at its end. "/" names no server, so it gives ""."""
+    return (url or "").strip().rstrip("/")
+
+
+def shown_url(url: str) -> str:
+    """``url`` for display, without the credentials that a ``user:password@`` part holds."""
+    return re.sub(r"//[^/]*@", "//***@", url)
+
+
+def same_server(a: str, b: str) -> bool:
+    """Whether two URLs name one server: case, a default port and credentials do not count."""
+
+    def parts(url: str) -> tuple:
+        try:
+            u = urlsplit(url)
+            port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+        except ValueError:
+            return (url,)
+        return u.scheme, u.hostname, port, u.path.rstrip("/")
+
+    return parts(a) == parts(b)
+
+
 def get_base_url() -> str:
     """Get API base URL from env var or config file."""
-    env_val = _env(ENV_BASE_URL)
+    env_val = _clean_url(_env(ENV_BASE_URL))
     if env_val:
-        return env_val.rstrip("/")
+        return env_val
     return _read_config_file().get("base_url", DEFAULT_BASE_URL)
+
+
+def login_base_url(flag: str | None) -> str:
+    """The server for a login: ``--base-url``, else the environment variable, else the default.
+
+    A server from ``config set base_url`` counts too while no key is saved: the
+    user chose it for this login. "" when the flag is given but names no server.
+
+    Never the server of an earlier login. It belongs to the earlier key, and a
+    new key must not go there without notice.
+    """
+    if flag is not None:
+        return _clean_url(flag)
+    data = _read_config_file()
+    chosen = "" if data.get("api_key") else _clean_url(str(data.get("base_url") or ""))
+    return _clean_url(_env(ENV_BASE_URL)) or chosen or DEFAULT_BASE_URL
+
+
+def base_url_env_vars() -> list[str]:
+    """Names of the environment variables that set the server, in precedence order."""
+    return [name for name in (ENV_BASE_URL, *_DEPRECATED_ENV_ALIASES[ENV_BASE_URL]) if os.environ.get(name)]
+
+
+def saved_server() -> str | None:
+    """The server that the saved login uses, or ``None`` when no login is saved."""
+    data = _read_config_file()
+    return (_clean_url(str(data.get("base_url") or "")) or DEFAULT_BASE_URL) if data.get("api_key") else None
+
+
+def forget_scope() -> bool:
+    """Remove the saved database and collections. Returns whether there were any."""
+    data = _read_config_file()
+    kept = {k: v for k, v in data.items() if k not in _SCOPE_KEYS}
+    if kept == data:
+        return False
+    _write_config_file(kept)
+    return True
 
 
 def save_config(
@@ -267,17 +367,18 @@ def database_env_var() -> str | None:
 def get_full_config() -> dict:
     """Return the resolved config (env vars override file values)."""
     file_cfg = _read_config_file()
+    api_key = get_api_key()
     db_env_var = database_env_var()
     acl = get_acl()
     db_in_file = bool(file_cfg.get("database") or file_cfg.get("tenant_id"))
     return {
-        "api_key": get_api_key(),
+        "api_key": api_key,
         "tenant_id": get_database(),
         "sub_tenant_id": get_collection(),
         "acl": acl,
         "base_url": get_base_url(),
         "config_file": str(CONFIG_FILE),
-        "api_key_source": "env" if _env(ENV_API_KEY) else ("file" if file_cfg.get("api_key") else "none"),
+        "api_key_source": "env" if _env_api_key() else ("file" if api_key else "none"),
         "tenant_id_source": "env" if db_env_var else ("file" if db_in_file else "none"),
         # Like `tenant_id_source`, but names the variable, e.g. "env: HYDRADB_DATABASE".
         "database_source": f"env: {db_env_var}" if db_env_var else ("file" if db_in_file else "none"),

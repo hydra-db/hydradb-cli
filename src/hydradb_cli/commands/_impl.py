@@ -37,6 +37,7 @@ from hydradb_cli.output import (
     print_error,
     print_json,
     print_result,
+    redact,
     spinner,
 )
 from hydradb_cli.utils.common import (
@@ -412,7 +413,7 @@ def _exit_if_ingest_rejected(result: object, *, kind: str) -> None:
     # soft_wrap keeps the server's reason on one line, the way request ids are
     # printed: a wrapped "upsert is / false" is not something a script can match.
     err_console.print(
-        "  [hydra.error]\u2717[/hydra.error] " + escape(f"{kind} ingest failed: {reason}"),
+        "  [hydra.error]\u2717[/hydra.error] " + escape(redact(f"{kind} ingest failed: {reason}")),
         soft_wrap=True,
     )
     raise typer.Exit(code=1)
@@ -694,7 +695,7 @@ def _existing_ids(wrapper: HydraDB, ids: list[str], database: str, collection: s
 
 
 def _api_error_message(e: HydraDBClientError) -> str:
-    return f"HTTP {e.status_code}: {_extract_error_message(e.detail)}"
+    return redact(f"HTTP {e.status_code}: {_extract_error_message(e.detail)}")
 
 
 # Errors that would fail every file the same way: stop instead of repeating them.

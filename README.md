@@ -230,7 +230,8 @@ hydradb login --database YOUR_DATABASE
 # Non-interactive
 hydradb login --api-key YOUR_API_KEY --database YOUR_DATABASE
 
-# Optionally set a collection and a custom API base URL
+# Optionally set a collection and a custom API base URL.
+# Give --base-url on each login to a custom server: a login without it goes back to the default.
 hydradb login --api-key YOUR_API_KEY --database YOUR_DATABASE \
               --collection YOUR_COLLECTION \
               --base-url https://custom.api.endpoint
@@ -761,7 +762,7 @@ Manage your CLI session credentials.
 
 | Command | What it does |
 |---------|--------------|
-| `hydradb login` | Saves your API key and default scope to `~/.hydradb/config.json`. Prompts for the key interactively if `--api-key` is omitted in a TTY session. Validates the key against the API when a database is provided. |
+| `hydradb login` | Saves your API key and default scope to `~/.hydradb/config.json`. Prompts for the key interactively if `--api-key` is omitted in a TTY session. Validates the key against the API when a database is provided. Saves the server with the key: `--base-url`, else `HYDRADB_BASE_URL`, else `https://api.hydradb.com`. It does not keep the server of an earlier login, and it removes the saved database and collection when the server changes. |
 | `hydradb logout` | Removes the stored config file. |
 
 See [`doctor`](#doctor) to inspect the resolved session.

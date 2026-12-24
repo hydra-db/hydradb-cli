@@ -40,6 +40,47 @@ BRAND = "[bold cyan]///[/bold cyan]"
 _warned_deprecations: set[str] = set()
 
 
+# Each API key this process uses, in every form an error text can quote it.
+_hidden: set[str] = set()
+
+
+def hide_secret(secret: str) -> None:
+    """Remove ``secret`` from the error text printed after this call.
+
+    The forms are the raw value and its ``repr``, bytes ``repr`` and JSON
+    escapes. A value under 8 characters is skipped: it is not a real key, and
+    it would match ordinary words.
+    """
+    if len(secret) >= 8:
+        _hidden.update((secret, repr(secret)[1:-1], repr(secret.encode())[2:-1], json.dumps(secret)[1:-1]))
+
+
+def redact(text: str) -> str:
+    """``text`` with every hidden secret replaced by ``***``."""
+    for secret in _hidden:
+        text = text.replace(secret, "***")
+    return text
+
+
+# Response fields that quote the request, so a server can put the API key in them.
+_ERROR_FIELDS = ("error", "error_message", "request_id")
+
+
+def redact_errors(data: Any, inside: bool = False) -> Any:
+    """``data`` with the hidden secrets removed from its error fields.
+
+    A successful response can hold errors too, for example one for each item of
+    an ingest. The other fields are the user's own content and stay as they are.
+    """
+    if isinstance(data, str):
+        return redact(data) if inside else data
+    if isinstance(data, list):
+        return [redact_errors(item, inside) for item in data]
+    if isinstance(data, dict):
+        return {key: redact_errors(value, inside or key in _ERROR_FIELDS) for key, value in data.items()}
+    return data
+
+
 def set_output_format(fmt: str) -> None:
     global _output_format
     _output_format = fmt
@@ -74,7 +115,7 @@ def spinner(message: str):
 
 def print_json(data: Any) -> None:
     """Print data as formatted JSON to stdout."""
-    typer.echo(json.dumps(data, indent=2, default=str))
+    typer.echo(json.dumps(redact_errors(data), indent=2, default=str))
 
 
 def print_success(message: str) -> None:
@@ -113,7 +154,10 @@ def print_error(
     ``request_id`` is the API's id for the failed request: it is added as a
     ``request_id`` key in json mode and as a ``request id: ...`` line under the
     message in human mode, so the user has something to quote to support.
+    The API key is removed from ``message``: a server or the HTTP client can quote it.
     """
+    message = redact(message)
+    request_id = redact(request_id) if request_id else None
     if _output_format == "json":
         payload: dict[str, Any] = {"success": False, "error": message}
         if request_id:
@@ -139,7 +183,7 @@ def print_result(
     if _output_format == "json":
         print_json(data)
     elif human_formatter:
-        console.print(human_formatter(data))
+        console.print(human_formatter(redact_errors(data)))
     else:
         print_json(data)
 

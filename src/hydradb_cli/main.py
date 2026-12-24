@@ -194,6 +194,8 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
     rich_markup_mode="rich",
+    # Older Typer releases print local variables in a crash, and the API key is one of them.
+    pretty_exceptions_show_locals=False,
 )
 
 

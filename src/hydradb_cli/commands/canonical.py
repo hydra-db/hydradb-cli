@@ -18,7 +18,7 @@ from rich.panel import Panel
 
 from hydradb_cli.commands import _impl
 from hydradb_cli.config import get_full_config
-from hydradb_cli.output import console, make_kv_table, print_error, print_json, spinner
+from hydradb_cli.output import console, make_kv_table, print_error, print_json, redact, spinner
 from hydradb_cli.utils.common import (
     ACL_READ_HELP,
     format_acl,
@@ -396,7 +396,7 @@ def doctor() -> None:
             reachable = True
         except Exception as e:  # noqa: BLE001 - doctor reports, never raises
             reachable = False
-            detail = str(e)
+            detail = redact(str(e))
 
     from hydradb_cli.output import get_output_format
 
