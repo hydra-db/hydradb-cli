@@ -21,7 +21,7 @@ We will coordinate with you on disclosure timing. We ask that you give us reason
 
 ## Scope
 
-This policy covers the HydraDB CLI tool and its source code. It does not cover the HydraDB API service itself -- for API security issues, contact the HydraDB team directly at https://hydradb.com.
+This policy covers the HydraDB CLI tool and its source code. It does not cover the HydraDB API service itself -- for API security issues, contact the HydraDB team directly at https://hydradb.com?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli.
 
 ### In scope
 

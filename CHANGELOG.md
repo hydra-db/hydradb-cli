@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- **`HYDRADB_ACL` sets the default `--acl` for reads.** `query`, `list`, `inspect`, `relations`, `subgraph` and their deprecated aliases take their principals from it, separated by commas or spaces, when `--acl` is omitted. `--acl` on the command line wins. A variable that is set but blank is an error, so a script that fails to fill it does not read with no filter; unset it to read everything the API key can reach. `doctor`, `whoami` and `config show` print the value in use, and their `-o json` output has new `acl` and `acl_source` keys. It does not apply to writes or to `graph query`.
+
 ### Fixed
 
+- **`graph load` keeps the properties that a row does not have.** When the rows of a file had different fields, each row also set the fields of the other rows to null. That removed stored properties, and the command still printed success. On the newer graph engine the load was refused. Now each request holds rows with the same fields, and a row changes only the fields that it has. A `null` in the file still removes that property where the engine accepts it. A file with many different sets of fields sends more requests, and the `batches` count includes them.
+- **A blank `--acl` on a read is now an error.** `hydradb query "$Q" --acl "$USER_EMAIL"` with an unset variable sent a blank principal, which the API reads as no filter, so it returned restricted items. `query`, `list`, `inspect`, `relations`, `subgraph` and their deprecated aliases now exit 1 and send nothing when any `--acl` value is empty or only spaces. Scripts that pass a blank `--acl` to mean "no filter" must omit the flag. `ingest` and `update` are unchanged.
 - **Billing refusals print one plain line.** When the API refuses with HTTP 402 `PLAN_LIMITED`, the CLI prints `Your HydraDB workspace is read-only until you add a plan: <upgrade_url>`. For `DAILY_LIMIT` or `DAILY_READ_LIMIT` it prints `Daily <counter> limit reached (<used>/<limit>); resets at <resets_at>`. Both exit 1. A file upload refused with any 402 now stops at once. Before, it sent each file of the batch again on its own, and every resend was refused the same way.
 - **Telemetry shows its notice before it sends anything.** The first run (for example `hydradb --version`) printed the notice and sent `cli_installed` in the same run, so a user could not turn telemetry off first. Now the first run prints the notice and sends nothing. `cli_installed` goes with the first later command that is not `--version` or `--help`, and `--version` and `--help` never send. The installer runs its `--version` check with `HYDRADB_TELEMETRY=0`, so the user's own first command shows the notice. An install made by an older version does not send `cli_installed` again.
 - **The README matches `list` without `--kind`.** It said only knowledge sources return. Since 0.2.4, `list` without `--kind` returns knowledge and memories together in `sources`, each with its `type`.

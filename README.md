@@ -1,6 +1,6 @@
 # HydraDB CLI
 
-Command-line interface for [HydraDB](https://hydradb.com) — manage memories, recall knowledge, and run ingestion directly from the terminal.
+Command-line interface for [HydraDB](https://hydradb.com?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — manage memories, recall knowledge, and run ingestion directly from the terminal.
 
 ## Set up with a coding agent
 
@@ -10,7 +10,7 @@ The fastest way to set up HydraDB, with no account or API key first. Tell Claude
 Set up HydraDB in this project by following https://docs.hydradb.com/get-started/prompt.md
 ```
 
-Or run the setup tool yourself with `npx -y @hydradb/setup@latest login`, then `npx -y @hydradb/setup@latest init --agent claude-code` (or `codex`, `cursor`, `vscode`, `gemini`, `generic`). It signs you up or in through the browser, creates a database and a key for the project, and connects your agent. The setup tool (`@hydradb/setup`) is separate from this CLI (`hydradb`), which is for working with your data from the terminal.
+Or run the setup tool yourself with `npx -y @hydradb/setup@latest init --agent claude-code` (or `codex`, `cursor`, `vscode`, `gemini`, `generic`). It creates a database and a key for the project, and connects your agent. Sign in to your HydraDB account, or start without one on a claimable database and claim it later to keep it. The setup tool (`@hydradb/setup`) is separate from this CLI (`hydradb`), which is for working with your data from the terminal.
 
 ---
 
@@ -49,7 +49,7 @@ Or run the setup tool yourself with `npx -y @hydradb/setup@latest login`, then `
 |-------------|---------|
 | **Python**  | 3.10 or higher |
 | **pipx** (recommended) | Optional. The curl installer uses it when it is on your `PATH` |
-| **HydraDB API Key** | Obtain from your HydraDB dashboard |
+| **HydraDB API Key** | From the [HydraDB dashboard](https://dashboard.hydradb.com/keys), or [without an account](#no-account-yet) |
 | **Database** | Required for most API operations |
 | **Network access** | Must be able to reach `https://api.hydradb.com` (or your custom base URL) |
 
@@ -204,6 +204,19 @@ The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not re
 
 ## Authentication
 
+### No account yet?
+
+Run this in your project's folder:
+
+```bash
+npx -y @hydradb/setup@latest init -y --agent generic --claimable
+```
+
+It creates a claimable database and writes `HYDRADB_API_KEY` and `HYDRADB_DATABASE` to the project's env file. Use
+those two values below. Claim the database later to keep it.
+
+### With a key
+
 Before using any data commands you need to provide your API key and database. There are two ways to do this:
 
 ### Option A — `hydradb login` (persistent)
@@ -333,6 +346,7 @@ Retrieve knowledge or memories — the single entry point for search.
 | `--graph-context` / `--no-graph-context` | Include knowledge graph relations |
 | `--context` | Additional context to guide retrieval |
 | `--title` | Exact document title to search inside; repeat the flag for multiple titles |
+| `--acl` | Principal to answer as, repeatable. Defaults to `HYDRADB_ACL`. Omit both to search everything the API key can reach. A blank value is an error |
 
 ```bash
 hydradb query "What did the team say about pricing?"
@@ -456,6 +470,10 @@ one of `--acl`, `--private` and `--public`. An item outside the default collecti
 `--collection`. `query`, `list`, `inspect`, `relations` and `subgraph` take the same `--acl`
 to answer as those principals.
 
+On those reads, a blank `--acl` (`--acl ""`, for example from an unset shell variable) fails with
+exit code 1, because the API reads it as no filter. A `HYDRADB_ACL` that is set but blank fails
+in the same way when `--acl` is omitted. To read with no filter, omit `--acl` and unset `HYDRADB_ACL`.
+
 ---
 
 ### list / inspect / relations / subgraph / verify
@@ -464,10 +482,10 @@ Browse and read back what you have stored.
 
 | Command | What it does | Key options |
 |---------|--------------|-------------|
-| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size` |
-| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`) |
-| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit` |
-| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources` |
+| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size`, `--acl` |
+| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`), `--acl` |
+| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit`, `--acl` |
+| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources`, `--acl` |
 | `verify <ids...>` | Checks indexing progress of uploaded sources | — |
 
 ```bash
@@ -534,7 +552,7 @@ hydradb database delete old-database --yes
 
 ### graph (Cypher / BYOG)
 
-**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/graph-collections-byog)).
+**Cypher** over graph collections you own end to end — HydraDB's graph database offering ([docs](https://docs.hydradb.com/essentials/v2/bring-your-own-graph?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli)).
 
 This is a **separate store** from memories and knowledge, and nothing crosses between them: `hydradb query` cannot see graph data, and `hydradb graph query` cannot see memories. Each collection is an independent graph; a query sees exactly one and never another's data.
 
@@ -633,12 +651,17 @@ range. A row whose `id` field differs from `--key` gets a warning: the node id i
 engine stores it, and the newer engine refuses the load with a hint that it needs
 whole-number ids.
 
+`graph load` changes only the fields that a row has. Other properties of the node stay
+as they are. Rows with different fields go in separate requests, so a file with many
+different sets of fields sends more requests. To remove a property, write it as `null`:
+the previous engine removes it, and the newer engine refuses a `null`.
+
 Requests are capped at 256 KiB (enforced locally, before upload) and large result sets
 are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $limit`.
 
 ### connectors
 
-Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
+Managed integrations that sync external sources — Slack, GitHub, Notion, Jira, Google Drive, Gmail, HubSpot and [many more](https://docs.hydradb.com/essentials/v2/connectors?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli) — into a HydraDB database. Once synced, the data is reachable through the ordinary `hydradb query`.
 
 The lifecycle is **create → discover → configure → sync**.
 
@@ -770,6 +793,7 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_API_KEY` | API key (overrides config file) | `HYDRA_DB_API_KEY` |
 | `HYDRADB_DATABASE` | Default database (overrides config file) | `HYDRA_DB_TENANT_ID` |
 | `HYDRADB_COLLECTION` | Default collection (overrides config file) | `HYDRA_DB_SUB_TENANT_ID` |
+| `HYDRADB_ACL` | Default `--acl` principals for reads, separated by commas or spaces. `--acl` on the command line wins. Set but blank is an error; unset it to read with no filter | — |
 | `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`) | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
 | `HYDRADB_OUTPUT` | Default output format — `human` or `json` | — |
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |
@@ -829,7 +853,7 @@ make test        # runs all tests
 
 ## Documentation
 
-Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli).
+Full documentation is available at [docs.hydradb.com/plugins/cli](https://docs.hydradb.com/plugins/cli?utm_source=github&utm_medium=readme&utm_campaign=hydradb-cli).
 
 ---
 

@@ -44,8 +44,8 @@ dependencies = [
 hydradb = "hydradb_cli.main:app"
 
 [project.urls]
-Homepage = "https://hydradb.com/"
-Documentation = "https://docs.hydradb.com/"
+Homepage = "https://hydradb.com/?utm_source=github&utm_medium=listing&utm_campaign=hydradb-cli"
+Documentation = "https://docs.hydradb.com/get-started/v2/introduction?utm_source=github&utm_medium=listing&utm_campaign=hydradb-cli"
 Repository = "https://github.com/usecortex/hydradb-cli"
 
 [project.optional-dependencies]
