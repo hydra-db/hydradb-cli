@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 
 import pytest
 import typer
@@ -89,6 +90,35 @@ class TestSaveAndReadConfig:
     def test_config_file_permissions(self, clean_config):
         save_config(api_key="secret")
         assert oct(clean_config.stat().st_mode)[-3:] == "600"
+
+    def test_save_leaves_no_temp_files(self, clean_config):
+        save_config(api_key="secret")
+        assert list(clean_config.parent.glob(".config.*.tmp")) == []
+
+    def test_failed_replace_keeps_old_config_and_cleans_up_temp_file(self, clean_config, monkeypatch):
+        save_config(api_key="old-key")
+
+        def failing_replace(src, dst):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(os, "replace", failing_replace)
+        with pytest.raises(OSError, match="disk full"):
+            save_config(api_key="new-key")
+        assert get_api_key() == "old-key"
+        assert list(clean_config.parent.glob(".config.*.tmp")) == []
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+    def test_temp_file_is_0600_before_replace(self, clean_config, monkeypatch):
+        modes = []
+        real_replace = os.replace
+
+        def spy_replace(src, dst):
+            modes.append(stat.S_IMODE(os.stat(src).st_mode))
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", spy_replace)
+        save_config(api_key="secret")
+        assert modes == [0o600]
 
 
 class TestScopeKeyAliasing:

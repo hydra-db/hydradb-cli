@@ -10,10 +10,12 @@ deprecated aliases, each emitting exactly one stderr warning per process naming
 its canonical replacement. The canonical name wins when both are set.
 """
 
+import contextlib
 import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import NoReturn
 
@@ -121,10 +123,27 @@ def _config_file_error(problem: str) -> NoReturn:
 
 
 def _write_config_file(data: dict) -> None:
+    """Write ``data`` to a temporary file, then rename it over the config file.
+
+    ``mkstemp`` creates the temporary file with mode ``0o600`` before any API
+    key is written, so there is no window in which the file is readable by other
+    users. ``os.replace`` swaps it into place atomically: a failed write leaves
+    any existing config file intact and no temporary file behind.
+    """
     _ensure_config_dir()
-    CONFIG_FILE.write_text(json.dumps(data, indent=2) + "\n")
-    # Restrict permissions on config file (contains API key)
-    CONFIG_FILE.chmod(0o600)
+    fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix=".config.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        # Keep the mode explicit: contains the API key, so it must never be group/world-readable.
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CONFIG_FILE)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def get_api_key() -> str | None:
