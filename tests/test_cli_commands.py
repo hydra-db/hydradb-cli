@@ -1642,6 +1642,222 @@ class TestDeleteReportsTheRealCount:
         assert "Deleted 1 knowledge source(s)" in result.stdout
 
 
+class TestDeleteRequiresConfirmation:
+    """An answer with no evidence of a deletion is not a success.
+
+    The wrapper turns a null envelope into ``{}`` and passes an unparseable 2xx
+    body through, so an empty or drifted answer is reachable. Counting the ids
+    that were sent would report a deletion the API never confirmed.
+    """
+
+    def test_an_empty_answer_exits_1_and_claims_nothing(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Deleted" not in result.stdout
+        assert "did not confirm" in result.stderr
+
+    def test_success_without_a_count_confirms_without_inventing_one(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "did not report a count" in result.stdout
+        assert "Deleted 1" not in result.stdout
+
+    def test_a_message_alone_is_not_a_confirmation(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"message": "accepted"}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+    def test_a_non_dict_answer_is_not_a_confirmation(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": ["unexpected"]})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+    @pytest.mark.parametrize("answer", [{}, {"message": "accepted"}])
+    def test_json_mode_reports_an_unconfirmed_delete_on_stderr(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": answer})):
+            result = runner.invoke(app, ["-o", "json", "delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        payload = json.loads(result.stderr)
+        assert payload["success"] is False and payload["error"]
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"success": True, "deleted_count": True},
+            {"success": True, "deleted_count": False},
+            {"success": True, "deleted_count": -1},
+            {"success": True, "deleted_count": 2},
+            {"success": True, "deleted_count": "1"},
+            {"success": True, "deleted_count": 1.0},
+        ],
+        ids=["true", "false", "negative", "out-of-range", "string", "float"],
+    )
+    def test_a_malformed_deleted_count_is_rejected(self, answer):
+        # Python's bool is an int, so `deleted_count: true` would count as one
+        # deletion and `false` as zero; a count over the ids sent is impossible.
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": answer})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+        assert "deleted_count" in result.stderr
+        assert "Deleted" not in result.stdout
+
+    def test_a_malformed_deleted_count_in_json_mode_keeps_stdout_empty(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": True}})):
+            result = runner.invoke(app, ["-o", "json", "delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        payload = json.loads(result.stderr)
+        assert payload["success"] is False and "deleted_count" in payload["error"]
+
+
+class TestDatabaseDeleteRequiresConfirmation:
+    """A 2xx is not a deletion: the SDK can hand back an empty data payload.
+
+    ``database delete`` (and the deprecated ``tenant delete`` that shares it)
+    reports a deletion only on an explicit answer: the exact status
+    ``deletion_scheduled`` for a scheduled cleanup, a known terminal status,
+    or a bare ``success: true`` with no status. Anything else exits 1.
+    """
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {},
+            {"success": False},
+            {"error": "database is locked"},
+            {"message": "accepted"},
+            {"status": "not_scheduled"},
+            {"status": "unscheduled"},
+            {"status": "pending"},
+            {"success": True, "status": "pending"},
+            {"success": True, "status": "pending", "message": "accepted"},
+            {"success": True, "status": "not_scheduled"},
+            {"status": "unknown"},
+            {"status": "deletion_scheduled\n"},
+            {"status": "Deletion_Scheduled"},
+            ["unexpected"],
+        ],
+        ids=[
+            "empty",
+            "success-false",
+            "error",
+            "message-only",
+            "not-scheduled",
+            "unscheduled",
+            "pending",
+            "success-pending",
+            "success-pending-message",
+            "success-not-scheduled",
+            "unknown-status",
+            "status-trailing-newline",
+            "status-wrong-case",
+            "non-dict",
+        ],
+    )
+    def test_an_answer_without_a_confirmation_exits_1(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+        assert "deleted" not in result.stdout.lower()
+        assert "scheduled" not in result.stdout.lower()
+
+    @pytest.mark.parametrize("status", ["not_scheduled", "unscheduled", "pending", "unknown"])
+    def test_an_unconfirmed_status_is_surfaced_and_not_called_scheduled(self, status):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": status}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert status in result.stderr
+        assert "scheduled for deletion" not in result.stdout.lower()
+
+    def test_the_recorded_scheduled_answer_is_reported_as_scheduled(self):
+        _auth()
+        # The recorded real shape (tests/e2e/sim/fixtures.json, databases.delete).
+        # It has no `success` key; deletion is asynchronous.
+        answer = {
+            "database": "e2e-cli-recorded",
+            "message": "Tenant deregistered. Background cleanup is in progress.",
+            "status": "deletion_scheduled",
+            "tenant_id": "e2e-cli-recorded",
+        }
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "e2e-cli-recorded", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "scheduled for deletion" in result.stdout
+        assert "Cleanup runs in the background." in result.stdout
+        assert "did not confirm" not in result.stderr
+
+    def test_the_exact_scheduled_status_is_scheduled(self):
+        _auth()
+        answer = {"success": True, "status": "deletion_scheduled", "message": "Tenant deregistered."}
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "scheduled for deletion" in result.stdout
+        assert "Tenant deregistered." in result.stdout
+        assert "deleted" not in result.stdout.lower()
+
+    def test_explicit_success_without_a_status_confirms_deletion(self):
+        # A bare `success: true` (no status) is the maintainer's "success: true
+        # means deleted" case.
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"success": True}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "Database db1 deleted." in result.stdout
+
+    @pytest.mark.parametrize("status", ["deleted", "dropped", "done", "completed"])
+    def test_a_done_status_is_reported_as_deleted(self, status):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": status}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "Database db1 deleted." in result.stdout
+        assert "did not confirm" not in result.stderr
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"success": False},
+            {"message": "accepted"},
+            {"success": True, "status": "pending", "message": "accepted"},
+            {"status": "not_scheduled"},
+            {"status": "deletion_scheduled\n"},
+            {"status": "Deletion_Scheduled"},
+        ],
+        ids=["success-false", "message-only", "success-pending", "not-scheduled", "trailing-newline", "wrong-case"],
+    )
+    def test_json_mode_keeps_an_unconfirmed_answer_off_stdout(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["-o", "json", "database", "delete", "db1", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert json.loads(result.stderr)["success"] is False
+
+    def test_the_tenant_alias_shares_the_unconfirmed_check(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": "not_scheduled"}})):
+            result = runner.invoke(app, ["tenant", "delete", "t1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+
 class TestIdsAreNeverCut:
     """OSS-109: an id is copied into inspect/delete, so it must print whole at 80 columns."""
 
