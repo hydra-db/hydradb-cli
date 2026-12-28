@@ -952,14 +952,6 @@ class _Feedback(_Resource):
 class _Connectors(_Resource):
     """Managed integrations that sync external sources into a database.
 
-    This resource is where CONTRACT §2's firewall earns its keep most visibly:
-    the SDK's method for rotating a stored credential is generated from OpenAPI
-    summary text and is called
-    ``rotate_a_connectors_stored_o_auth_refresh_token``. That name is one
-    regeneration away from changing, and no CLI command should ever reference
-    it. Every method here exposes the canonical verb and maps to whatever the
-    SDK currently calls it.
-
     The documented lifecycle is create → discover → configure → sync → poll →
     query → delete.
     """
@@ -1089,49 +1081,6 @@ class _Connectors(_Resource):
         """Trigger an on-demand sync cycle."""
         resp = self._invoke_write(self._w._sdk.connectors.sync, connector_id)
         return _unwrap(resp)
-
-    # The SDK generates this method's name from the endpoint's summary text, so
-    # it moves whenever the summary is reworded: 2.1.2 called it
-    # ``rotate_a_connectors_stored_o_auth_refresh_token`` and 2.1.4 appends
-    # ``_internal_use_only``. Absorbing that churn is what this wrapper is for
-    # (CONTRACT S2), so the candidates live here, newest spelling first, rather
-    # than pinning the CLI to one SDK release.
-    _ROTATE_SDK_NAMES = (
-        "rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only",
-        "rotate_a_connectors_stored_o_auth_refresh_token",
-    )
-
-    def rotate_credentials(self, connector_id: str, *, credentials: dict) -> dict:
-        """Replace a connector's stored credentials."""
-        for name in self._ROTATE_SDK_NAMES:
-            fn = getattr(self._w._sdk.connectors, name, None)
-            if fn is not None:
-                # The body is the credentials object on every release, but the
-                # keywords moved: up to 2.1.7 it is ``request=<dict>``, and 2.1.8
-                # names one field, ``refresh_token=``. Keep the body the same.
-                params = inspect.signature(fn).parameters
-                if "request" in params:
-                    named, extra = {"request": credentials}, {}
-                else:
-                    named, extra = _split_body(fn, credentials)
-                    # A JSON null is a value the user sent, but ``_invoke`` drops
-                    # None keywords. Send it in the extra body, where the SDK
-                    # keeps it as null, as 2.1.7 does.
-                    for field in [k for k, v in named.items() if v is None]:
-                        extra[field] = named.pop(field)
-                    # A required keyword the credentials do not hold goes as
-                    # ``...``, the SDK's "omitted" value, which it leaves out of
-                    # the body. The body then holds the credentials and nothing else.
-                    for param, p in params.items():
-                        if p.kind is p.KEYWORD_ONLY and p.default is p.empty and param not in named:
-                            named[param] = ...
-                resp = self._invoke_write(fn, connector_id, extra_body=extra, **named)
-                return _unwrap(resp)
-        # A rename we have not seen. Say so plainly instead of failing with a
-        # bare AttributeError from somewhere inside the generated client.
-        raise AttributeError(
-            "hydradb-sdk exposes no known credential-rotation method; tried: " + ", ".join(self._ROTATE_SDK_NAMES)
-        )
 
 
 class HydraDB:

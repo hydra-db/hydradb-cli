@@ -1,7 +1,7 @@
 """Connector commands — managed integrations that sync external sources.
 
 ``hydradb connectors providers|list|get|create|discover|configure|resources|
-sync|status|rotate-credentials|delete``.
+sync|status|delete``.
 
 The documented lifecycle is **create → discover → configure → sync → poll →
 query → delete**: create the connector with credentials, ask the provider what
@@ -712,40 +712,6 @@ def sync(
         "  [dim]Syncing is asynchronous — the data is not queryable until the cycle finishes. "
         f"Check with 'hydradb connectors status {escape(str(connector_id))}'.[/dim]"
     )
-
-
-@app.command(name="rotate-credentials")
-def rotate_credentials(
-    connector_id: str = typer.Argument(help="Connector ID."),
-    credentials_stdin: bool = typer.Option(
-        False, "--credentials-stdin", help="Read the credentials JSON object from stdin."
-    ),
-) -> None:
-    """Replace a connector's stored credentials.
-
-    Supplied exactly as for 'create': piped, from the environment, or via a
-    hidden prompt — never as a command-line argument.
-    """
-    wrapper = get_wrapper()
-    connector = _execute("Fetching connector...", lambda: wrapper.connectors.get(connector_id))
-    provider = connector.get("provider")
-
-    schema = {}
-    if provider:
-        schema = _execute("Fetching provider...", lambda: wrapper.connectors.provider(provider)) or {}
-
-    credentials = _read_credentials(credentials_stdin, schema.get("credential_schema"))
-    _validate_credentials(credentials, schema.get("credential_schema"))
-
-    result = _execute(
-        "Rotating credentials...",
-        lambda: wrapper.connectors.rotate_credentials(connector_id, credentials=credentials),
-    )
-
-    if get_output_format() == "json":
-        print_json(_redact(result))
-        return
-    print_success(f"Rotated credentials for {connector_id}.")
 
 
 @app.command(name="delete")

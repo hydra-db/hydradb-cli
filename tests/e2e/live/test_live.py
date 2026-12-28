@@ -591,7 +591,6 @@ CONNECTOR_ERROR_PATHS = [
     ("configure", ["connectors", "configure", MISSING_CONNECTOR, "-r", "C0123456789:channel"], None),
     ("resource_add", ["connectors", "resource", "add", MISSING_CONNECTOR, "C0123456789", "--type", "channel"], None),
     ("resource_remove", ["connectors", "resource", "remove", MISSING_CONNECTOR, "C0123456789", "-y"], None),
-    ("rotate_credentials", ["connectors", "rotate-credentials", MISSING_CONNECTOR, "--credentials-stdin"], '{"access_token": "xoxb-e2e"}'),
     ("create", ["connectors", "create", "--provider", "e2e-missing-provider", "--credentials-stdin"], '{"access_token": "xoxb-e2e"}'),
 ]  # fmt: skip
 

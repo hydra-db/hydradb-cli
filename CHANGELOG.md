@@ -6,6 +6,10 @@
 
 - **`HYDRADB_ACL` sets the default `--acl` for reads.** `query`, `list`, `inspect`, `relations`, `subgraph` and their deprecated aliases take their principals from it, separated by commas or spaces, when `--acl` is omitted. `--acl` on the command line wins. A variable that is set but blank is an error, so a script that fails to fill it does not read with no filter; unset it to read everything the API key can reach. `doctor`, `whoami` and `config show` print the value in use, and their `-o json` output has new `acl` and `acl_source` keys. It does not apply to writes or to `graph query`.
 
+### Removed
+
+- **`connectors rotate-credentials` is gone.** The API refuses this call for an API key, so the command could not work, and `hydradb-sdk` 2.1.11 no longer has the method. To change the credentials of a connector, reconnect it in the [dashboard](https://dashboard.hydradb.com).
+
 ### Fixed
 
 - **`delete` and `database delete` no longer report a deletion the API did not confirm.** With no per-id `results` and no integer `deleted_count`, `delete` counted the ids it had sent, so `{}`, `{"success": true}` and `{"message": "accepted"}` all printed `✓ Deleted N` and exited 0. It now counts only from evidence: per-id `results` first, then `deleted_count`; a bare `success: true` is confirmed without inventing a count, and anything else exits 1 with an error saying nothing is confirmed deleted and to check `hydradb list`. A non-dict answer is rejected without raising. A `deleted_count` that is a boolean, negative, not an integer, or larger than the number of ids sent is rejected as malformed. `database delete` — and the deprecated `tenant delete` — now requires a bare `success: true` or an explicit known deletion status: the exact `deletion_scheduled` for a scheduled cleanup, or `deleted`, `dropped`, `done` or `completed` for a completed one. Unknown or unfinished statuses (for example `not_scheduled`, `unscheduled`, `pending`) and message-only answers exit 1 rather than being presented as a completed or scheduled deletion; scheduled cleanup is reported as background work.

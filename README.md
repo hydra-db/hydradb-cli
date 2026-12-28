@@ -677,7 +677,6 @@ The lifecycle is **create → discover → configure → sync**.
 | `connectors resources <id>` | Lists configured resources and their fetch health | — |
 | `connectors resource add/remove` | Manages one resource row | `--type`, `--name`, `--collection`, `--yes` |
 | `connectors sync <id>` | Triggers an on-demand sync | — |
-| `connectors rotate-credentials <id>` | Replaces stored credentials | `--credentials-stdin` |
 | `connectors delete <id>` | Deletes a connector | `--yes` / `-y` |
 
 ```bash
