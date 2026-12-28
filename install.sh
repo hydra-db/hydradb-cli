@@ -429,6 +429,13 @@ pipx_blocked_dir() {
   return 1
 }
 
+# True when pipx has this package. It looks at the directory, because `pipx
+# list` also fails when pipx cannot write to its home, and a failed listing
+# must not look like "not installed".
+pipx_venv_exists() {
+  [ -e "$(pipx_venvs_dir)/${PACKAGE_NAME}" ]
+}
+
 # True when $1 resolves into pipx's venv of this package. When that cannot be
 # shown, the file is not ours, so it is replaced only with HYDRADB_CLI_FORCE=1.
 is_pipx_link() {
@@ -453,14 +460,20 @@ other_pipx_home() {
   esac
 }
 
+# The version comes from the package metadata. The command itself is not run:
+# it is not from this install, and another user can own it.
 other_pipx_text() {
-  local out version="unknown version"
-  if out="$(HYDRADB_TELEMETRY=0 "$1" --version 2>/dev/null)" && [ -n "$out" ]; then
-    version="${out##* }"
-  fi
+  local info version="unknown version" home
+  for info in "${2}/venvs/${PACKAGE_NAME}"/lib/python*/site-packages/"${PACKAGE_NAME//-/_}"-*.dist-info; do
+    if [ -d "$info" ]; then
+      version="${info##*/"${PACKAGE_NAME//-/_}"-}"
+      version="${version%.dist-info}"
+    fi
+  done
+  home="$(printf '%q' "$2")"
   printf '%s' "${1} is ${PACKAGE_NAME} (${version}) that pipx installed in another pipx home, ${2}. It was not changed.
   To update that copy, run the installer with its pipx home:
-    curl -fsSL https://cli.hydradb.com/install | PIPX_HOME='${2}' bash
+    curl -fsSL https://cli.hydradb.com/install | PIPX_HOME=${home} bash
   Or run the installer again with HYDRADB_CLI_FORCE=1 to replace the link."
 }
 
@@ -498,7 +511,7 @@ install_with_pipx() {
   info "Installing with pipx"
   # The spec is a URL, so pipx cannot resolve an upgrade from it; a forced
   # install is the only path that reliably replaces an existing version.
-  if pipx_has_package; then
+  if pipx_venv_exists; then
     had_package=1
   fi
   if [ "$FORCE" = "1" ] || [ "$had_package" = "1" ]; then
@@ -511,6 +524,11 @@ install_with_pipx() {
   fi
   # pipx keeps the package when only the link fails.
   pipx uninstall "$PACKAGE_NAME" >/dev/null 2>&1 || true
+  if pipx_venv_exists || is_pipx_link "${bin_dir}/${COMMAND_NAME}"; then
+    fail "pipx could not install ${PACKAGE_NAME}, and it left a partial install. See the pipx output above.
+  Remove it with: pipx uninstall ${PACKAGE_NAME}
+  Then run the installer again."
+  fi
   return 1
 }
 
@@ -814,6 +832,12 @@ main() {
 
   choose_method
   if [ "$METHOD" = "pipx" ] && blocked="$(pipx_blocked_dir)"; then
+    # A second copy would leave the old one on PATH and still report success.
+    if pipx_venv_exists; then
+      fail "pipx already has ${PACKAGE_NAME} in $(pipx_venvs_dir), but you cannot write to ${blocked}. It was not changed.
+  Ask the owner of that directory to update it. Or install your own copy:
+    curl -fsSL https://cli.hydradb.com/install | PIPX_HOME=\"\$HOME/.local/share/pipx\" PIPX_BIN_DIR=\"\$HOME/.local/bin\" bash"
+    fi
     warn "pipx is installed, but you cannot write to its directory ${blocked}. Trying to install without pipx."
     SKIP_PIPX=1
     choose_method
