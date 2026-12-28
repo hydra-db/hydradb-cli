@@ -4,7 +4,7 @@
 #   curl -fsSL https://cli.hydradb.com/install | bash
 #
 # Optional (the variable must be set for bash, not for curl):
-#   curl -fsSL ... | HYDRADB_CLI_VERSION=0.2.5 bash   # install one version
+#   curl -fsSL ... | HYDRADB_CLI_VERSION=0.3.0 bash   # install one version
 #   curl -fsSL ... | HYDRADB_CLI_FORCE=1 bash         # reinstall the same version
 #
 # The wheel is downloaded from the GitHub release; its runtime dependencies
@@ -225,7 +225,7 @@ check_pinned_version() {
   local pattern='^[0-9]+(\.[0-9]+){1,2}([a-z0-9.+-]*)?$'
   VERSION="${VERSION#v}"
   if ! [[ "$VERSION" =~ $pattern ]]; then
-    fail "HYDRADB_CLI_VERSION='${HYDRADB_CLI_VERSION}' is not a version. Use a version like 0.2.5 (or v0.2.5)."
+    fail "HYDRADB_CLI_VERSION='${HYDRADB_CLI_VERSION}' is not a version. Use a version like 0.3.0 (or v0.3.0)."
   fi
 }
 

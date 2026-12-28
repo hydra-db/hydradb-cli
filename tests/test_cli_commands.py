@@ -2170,6 +2170,7 @@ class TestNoApiKeyChoice:
         "Then run: hydradb login --api-key <key> --database <database>"
         " (no account: copy both from the env file that setup wrote)"
     )
+    PROMPT = "In a terminal, leave out --api-key to type the key at a hidden prompt."
     LOCAL = "2. Local dev mode (free, no account):"
     SELFGRAPH = 'pip install "selfgraph[mcp,kuzu]" && selfgraph install'
 
@@ -2181,6 +2182,7 @@ class TestNoApiKeyChoice:
             self.THREE_DAYS,
             self.KEY_URL,
             self.LOGIN,
+            self.PROMPT,
             self.LOCAL,
             self.SELFGRAPH,
         ]

@@ -2,13 +2,15 @@
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-29
+
 ### Added
 
 - **`HYDRADB_ACL` sets the default `--acl` for reads.** `query`, `list`, `inspect`, `relations`, `subgraph` and their deprecated aliases take their principals from it, separated by commas or spaces, when `--acl` is omitted. `--acl` on the command line wins. A variable that is set but blank is an error, so a script that fails to fill it does not read with no filter; unset it to read everything the API key can reach. `doctor`, `whoami` and `config show` print the value in use, and their `-o json` output has new `acl` and `acl_source` keys. It does not apply to writes or to `graph query`.
 
 ### Changed
 
-- **With no API key, the CLI prints a setup choice, hosted first.** Each command that needs a key prints two options with exact commands. `doctor` prints them too, and `doctor -o json` adds them as `next_steps`. Option 1 is hosted HydraDB. With no account, `npx -y @hydradb/setup@latest init -y --agent generic --claimable --email <address>` makes a claimable database for the person with that address. It is deleted after 3 days if they do not claim it. With an account, get a key at https://dashboard.hydradb.com/keys. Then run `hydradb login --api-key <key> --database <database>`, because the CLI does not read the env file that setup writes. Option 2 is local dev mode with SelfGraph (`pip install "selfgraph[mcp,kuzu]" && selfgraph install`). On a fresh install, `query`, `list`, `ingest` and `verify` print this choice before the database error. Nothing changes when a key is set.
+- **With no API key, the CLI prints a setup choice, hosted first.** Each command that needs a key prints two options with exact commands. `doctor` prints them too, and `doctor -o json` adds them as `next_steps`. Option 1 is hosted HydraDB. With no account, `npx -y @hydradb/setup@latest init -y --agent generic --claimable --email <address>` makes a claimable database for the person with that address. It is deleted after 3 days if they do not claim it. With an account, get a key at https://dashboard.hydradb.com/keys. Then run `hydradb login --api-key <key> --database <database>`, because the CLI does not read the env file that setup writes. A person can leave out `--api-key` and type the key at a hidden prompt, so it does not go into the shell history. Option 2 is local dev mode with SelfGraph (`pip install "selfgraph[mcp,kuzu]" && selfgraph install`). On a fresh install, `query`, `list`, `ingest` and `verify` print this choice before the database error. Nothing changes when a key is set.
 
 ### Removed
 
@@ -23,7 +25,7 @@
 - **Billing refusals print one plain line.** When the API refuses with HTTP 402 `PLAN_LIMITED`, the CLI prints `Your HydraDB workspace is read-only until you add a plan: <upgrade_url>`. For `DAILY_LIMIT` or `DAILY_READ_LIMIT` it prints `Daily <counter> limit reached (<used>/<limit>); resets at <resets_at>`. Both exit 1. A file upload refused with any 402 now stops at once. Before, it sent each file of the batch again on its own, and every resend was refused the same way.
 - **Telemetry shows its notice before it sends anything.** The first run (for example `hydradb --version`) printed the notice and sent `cli_installed` in the same run, so a user could not turn telemetry off first. Now the first run prints the notice and sends nothing. `cli_installed` goes with the first later command that is not `--version` or `--help`, and `--version` and `--help` never send. The installer runs its `--version` check with `HYDRADB_TELEMETRY=0`, so the user's own first command shows the notice. An install made by an older version does not send `cli_installed` again.
 - **The README matches `list` without `--kind`.** It said only knowledge sources return. Since 0.2.4, `list` without `--kind` returns knowledge and memories together in `sources`, each with its `type`.
-- **The README, installer and bug template name the current version (0.2.5).** They named 0.2.0 or 0.1.0. A test now fails when one of them does not match the package version, so a release bump must update them.
+- **The README, installer and bug template name the current version.** They named 0.2.0 or 0.1.0. A test now fails when one of them does not match the package version, so a release bump must update them.
 - **`ingest` rejects an unknown `--kind`.** Only `knowledge` was matched, so `--kind knowlegde`, `--kind Knowledge` or an empty `--kind ""` fell through to the memory path, sent `type=memory` and printed `✓ Memory added`. It now fails with the same `--kind must be one of: knowledge, memory` error that `delete` gives. The check runs before the `--acl` one, so a bad kind combined with `--acl` reports the kind rather than refusing an access list on a memory the user never asked for.
 - **`query --title` goes through the SDK like every other query (#76).** It posted with a bare `httpx.post`, so a 429 or 503 was never retried and a redirect came back as an empty result. It now sends `titles` with `client.query`, which retries and follows redirects; the request body and the `--output json` shape are unchanged.
 
@@ -86,6 +88,8 @@
 - `HYDRADB_TIMEOUT_SECONDS` sets how long one request waits for the API before the command fails. The default is 60 seconds, and the MCP server reads the same name.
 
 ## Unreleased
+
+## 0.3.0 - 2026-12-29
 
 ### Fixed
 

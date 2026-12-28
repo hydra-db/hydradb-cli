@@ -54,6 +54,7 @@ def no_api_key_message() -> str:
             "   With an account: get an API key at https://dashboard.hydradb.com/keys",
             "   Then run: hydradb login --api-key <key> --database <database>"
             " (no account: copy both from the env file that setup wrote)",
+            "   In a terminal, leave out --api-key to type the key at a hidden prompt.",
             "2. Local dev mode (free, no account):",
             '   pip install "selfgraph[mcp,kuzu]" && selfgraph install',
         ]
