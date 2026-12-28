@@ -84,7 +84,7 @@ ENV PATH="/root/.local/bin:$PATH"
 
 The installer uses the first method that works:
 
-1. `pipx`, if `pipx` is on your `PATH`.
+1. `pipx`, if `pipx` is on your `PATH` and you can write to its directories (`PIPX_HOME` and `PIPX_BIN_DIR`).
 2. A private virtual environment in `~/.local/share/hydradb-cli/venv` (`$XDG_DATA_HOME/hydradb-cli/venv` if you set `XDG_DATA_HOME`), with a link to `hydradb` in `~/.local/bin`. Python must have the `venv` module and either `ensurepip` or pip 22.3 or higher.
 3. `pip install --user`, only if your Python allows it. Debian 12, Ubuntu 24.04 and Homebrew mark their Python as "externally managed" (PEP 668), so pip refuses `--user` there.
 4. If no method works, the installer stops and tells you what to install.

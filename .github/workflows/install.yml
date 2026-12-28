@@ -75,6 +75,11 @@ jobs:
           - slim-upgrade
           - slim-root
           - slim-root-refuse
+          - u24-pipx-blocked
+          - u24-pipx-blocked-novenv
+          - u22-pipx-blocked
+          - u24-pipx-fails
+          - u24-pipx-otherhome
           - bash32
     steps:
       - uses: actions/checkout@v4
