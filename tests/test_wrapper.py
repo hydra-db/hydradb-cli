@@ -17,7 +17,15 @@ from hydra_db.errors.not_found_error import NotFoundError
 from hydra_db.types.handler_error_response import HandlerErrorResponse
 
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
-from hydradb_cli.hydra.client import _bool_str, _Connectors, _is_envelope, _Resource, _split_body, _unwrap
+from hydradb_cli.hydra.client import (
+    _bool_str,
+    _Connectors,
+    _is_envelope,
+    _redirect_origin,
+    _Resource,
+    _split_body,
+    _unwrap,
+)
 
 
 def _multipart_fields(request: httpx.Request) -> dict:
@@ -90,28 +98,73 @@ class TestQuery:
         assert body["database"] == "db_test"
         assert body["collection"] == "col_test"
 
-    def test_query_with_titles_uses_raw_v2_body(self, monkeypatch):
-        captured = {}
-        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="col_test")
+    @staticmethod
+    def _wrapper_on(handler, monkeypatch):
+        """A wrapper whose SDK client follows redirects, as the real one does.
 
-        def post(url, **kwargs):
-            captured["url"] = url
-            captured.update(kwargs)
+        A bare ``httpx.post`` is routed to the same mock, so a query that leaves the
+        SDK transport is seen by the test instead of reaching the network.
+        """
+        transport = httpx.MockTransport(handler)
+        w = HydraDB(token="x", base_url="http://test.local", database="db_test", collection="col_test")
+        w._sdk = _SdkHydraDB(
+            token="x",
+            base_url="http://test.local",
+            httpx_client=httpx.Client(transport=transport, follow_redirects=True),
+        )
+        monkeypatch.setattr(httpx, "post", lambda url, **kw: httpx.Client(transport=transport).post(url, **kw))
+        return w
+
+    def test_query_with_titles_sends_them_through_the_sdk(self, monkeypatch):
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"success": True, "data": {"chunks": []}, "meta": {}})
+
+        w = self._wrapper_on(handler, monkeypatch)
+        assert w.context.query(query="q", titles=["Smith, John", "Q3 Roadmap.md"]) == {"chunks": []}
+        assert w.context.query(query="q", titles=[]) == {"chunks": []}
+
+        assert [r.url.path for r in seen] == ["/query", "/query"]
+        body = json.loads(seen[0].content)
+        assert body["titles"] == ["Smith, John", "Q3 Roadmap.md"]
+        assert body["database"] == "db_test"
+        assert body["collection"] == "col_test"
+        assert "titles" not in json.loads(seen[1].content)
+
+    @pytest.mark.parametrize("status", [429, 503])
+    def test_query_with_titles_retries_a_transient_failure(self, status, monkeypatch):
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        statuses = [status, status, 200]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            code = statuses.pop(0)
+            if code != 200:
+                return httpx.Response(code, json={"error": {"message": "try again"}})
             return httpx.Response(
-                200,
-                json={"success": True, "data": {"chunks": []}, "meta": {}},
-                request=httpx.Request("POST", url),
+                200, json={"success": True, "data": {"chunks": [{"chunk_content": "hi"}]}, "meta": {}}
             )
 
-        monkeypatch.setattr(httpx, "post", post)
-        result = w.context.query(query="q", titles=["Smith, John", "Q3 Roadmap.md"])
+        w = self._wrapper_on(handler, monkeypatch)
+        assert w.context.query(query="q", titles=["Q3 Roadmap.md"]) == {"chunks": [{"chunk_content": "hi"}]}
+        assert statuses == []
 
-        assert result == {"chunks": []}
-        assert captured["url"] == "http://test.local/query"
-        assert captured["json"]["titles"] == ["Smith, John", "Q3 Roadmap.md"]
-        assert captured["json"]["database"] == "db_test"
-        assert captured["json"]["collection"] == "col_test"
-        assert captured["headers"]["API-Version"] == "2"
+    def test_query_with_titles_follows_a_redirect_like_a_plain_query(self, monkeypatch):
+        hosts = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            hosts.append(request.url.host)
+            if request.url.host == "test.local":
+                return httpx.Response(308, headers={"location": "http://moved.local/query"})
+            return httpx.Response(
+                200, json={"success": True, "data": {"chunks": [{"chunk_content": "hi"}]}, "meta": {}}
+            )
+
+        w = self._wrapper_on(handler, monkeypatch)
+        plain = w.context.query(query="q")
+        assert w.context.query(query="q", titles=["Q3 Roadmap.md"]) == plain == {"chunks": [{"chunk_content": "hi"}]}
+        assert hosts == ["test.local", "moved.local"] * 2
 
 
 class TestIngest:
@@ -259,6 +312,19 @@ class TestScope:
             w.context.query(query="q")
         assert exc.value.status_code == 0
         assert "database" in exc.value.detail.lower()
+
+    def test_missing_database_hint_names_the_canonical_config_key(self):
+        """The suggested command must use the name the CLI documents.
+
+        It pointed at `config set tenant_id`, the deprecated spelling, so the
+        fix a user copied from the error was one the rest of the CLI no longer
+        mentions (CONTRACT §1: `database` is canonical).
+        """
+        w = HydraDB(token="x", base_url="http://test.local")
+        with pytest.raises(HydraDBClientError) as exc:
+            w.context.query(query="q")
+        assert "config set database" in exc.value.detail
+        assert "tenant_id" not in exc.value.detail
 
 
 class TestErrorTranslation:
@@ -846,6 +912,248 @@ class TestDeleteCollection:
         with pytest.raises(HydraDBClientError) as exc:
             self._wrapper().databases.delete_collection(collection="support")
         assert exc.value.status_code == 0
+
+
+# The four calls that send their own HTTP request instead of going through the
+# SDK: the httpx function each one uses, the call to make, the data a JSON 200
+# would carry, what the caller sees back from it, and what an empty 204 means
+# for that caller.
+_HAND_ROLLED_PATHS = {
+    "raw_get": {
+        "http": "get",
+        "call": lambda w: w._raw_get("/connectors/providers"),
+        "data": {"ok": True},
+        "result": {"ok": True},
+        "empty": {},
+    },
+    "raw_post": {
+        "http": "post",
+        "call": lambda w: w._raw_post("/query", json_body={"query": "x"}),
+        "data": {"ok": True},
+        # _raw_post hands the envelope back whole; its callers unwrap it.
+        "result": {"success": True, "data": {"ok": True}, "meta": {}},
+        "empty": None,
+    },
+    "graph_request": {
+        "http": "request",
+        "call": lambda w: w.graph.query(query="MATCH (n) RETURN n"),
+        "data": [{"n": 1}],
+        "result": [{"n": 1}],
+        "empty": [],
+    },
+    "delete_collection": {
+        "http": "request",
+        "call": lambda w: w.databases.delete_collection(collection="c1"),
+        "data": {"ok": True},
+        "result": {"ok": True},
+        "empty": {},
+    },
+}
+
+
+class TestUnexpectedResponseGate:
+    """A redirect or a non-JSON 200 is an error on every hand-rolled path.
+
+    These calls bypass the SDK, so each of them used to be able to hand back an
+    empty result for a response that carried no result at all — a proxy's HTML
+    page, or a redirect whose body is empty. They share one gate, so they are
+    tested together: `graph load` counting a batch it never loaded is one
+    symptom, a query answering "nothing found" that was never answered is
+    another.
+    """
+
+    @staticmethod
+    def _wrapper():
+        return HydraDB(token="tok", base_url="http://test.local", database="db_test")
+
+    @staticmethod
+    def _serve(monkeypatch, name, response):
+        monkeypatch.setattr(httpx, _HAND_ROLLED_PATHS[name]["http"], lambda *args, **kwargs: response)
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_is_an_error(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(301, headers={"Location": "https://elsewhere.example/login", "x-request-id": "req-1"}),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 301
+        # The target is what makes a redirect fixable, and the API's request id
+        # still rides along for support.
+        assert "elsewhere.example" in exc.value.detail
+        assert exc.value.request_id == "req-1"
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_with_a_json_body_is_still_a_redirect(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(
+                302,
+                json={"success": True, "data": {"ok": True}, "meta": {}},
+                headers={"Location": "https://elsewhere.example/login"},
+            ),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_reports_a_request_id_carried_only_in_its_body(self, monkeypatch, name):
+        # `x-request-id` is not the only place a correlation id lives: the API
+        # puts the same one in `meta.request_id`, and a 3xx that carries it there
+        # and nowhere else is exactly the case where support has nothing to
+        # search on. Reading the body is not honouring it — the redirect is still
+        # the error, whatever the body says.
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(
+                302,
+                json={"success": False, "meta": {"request_id": "req-in-body"}},
+                headers={"Location": "https://elsewhere.example/login"},
+            ),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+        assert exc.value.request_id == "req-in-body"
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_with_an_html_body_is_rejected_as_a_redirect(self, monkeypatch, name):
+        # Looking for a request id in the body must not make a body that is not
+        # JSON fatal in its own right, nor turn the error into something other
+        # than the redirect: a login portal answers with a page.
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(
+                302,
+                text="<html>sign in</html>",
+                headers={"Location": "https://elsewhere.example/login", "content-type": "text/html"},
+            ),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+        assert "elsewhere.example" in exc.value.detail
+        assert exc.value.request_id is None
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_3xx_without_a_location_is_an_error(self, monkeypatch, name):
+        # A 304 is a 3xx but not a redirect: there is no target to name, so the
+        # message must say what came back rather than claim a redirect to one.
+        self._serve(monkeypatch, name, httpx.Response(304, headers={"x-request-id": "req-2"}))
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 304
+        assert "Unexpected 3xx response" in exc.value.detail
+        assert "304" in exc.value.detail
+        assert "redirect to" not in exc.value.detail
+        assert exc.value.request_id == "req-2"
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_is_named_by_its_host_alone(self, monkeypatch, name):
+        # The detail reaches a terminal, a CI log, a `--json` payload and pasted
+        # bug reports, so a `Location` that carries credentials or a token must
+        # not be echoed whole. The host is the part that makes the redirect
+        # fixable, so it is the part that stays.
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(
+                302,
+                headers={"Location": "https://user:secret@elsewhere.example:8443/login?token=abc#frag"},
+            ),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+        assert "https://elsewhere.example:8443." in exc.value.detail
+        for secret in ("user", "secret", "abc", "frag", "/login", "token"):
+            assert secret not in exc.value.detail
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_redirect_to_a_location_without_a_host_says_so(self, monkeypatch, name):
+        # A same-host redirect names no host of its own, so there is nothing safe
+        # to quote from it. The message still has to be true about what came
+        # back: a `Location` was there, it just had no host to name.
+        self._serve(monkeypatch, name, httpx.Response(302, headers={"Location": "/login?next=/graph/load"}))
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+        assert "without a host" in exc.value.detail
+        assert "no Location header" not in exc.value.detail
+        assert "/login" not in exc.value.detail
+        assert "next=" not in exc.value.detail
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_an_unparseable_location_is_not_an_error_of_its_own(self, monkeypatch, name):
+        # A port that is not a number is the server's problem, not one to raise
+        # a ValueError about halfway through building an error message.
+        self._serve(monkeypatch, name, httpx.Response(302, headers={"Location": "https://elsewhere.example:nope/"}))
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 302
+        assert "without a host" in exc.value.detail
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_non_json_success_is_an_error(self, monkeypatch, name):
+        self._serve(
+            monkeypatch,
+            name,
+            httpx.Response(200, text="<html>captive portal</html>", headers={"content-type": "text/html"}),
+        )
+        with pytest.raises(HydraDBClientError) as exc:
+            _HAND_ROLLED_PATHS[name]["call"](self._wrapper())
+        assert exc.value.status_code == 200
+        assert "captive portal" in exc.value.detail
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_a_json_success_still_works(self, monkeypatch, name):
+        data = _HAND_ROLLED_PATHS[name]["data"]
+        self._serve(monkeypatch, name, httpx.Response(200, json={"success": True, "data": data, "meta": {}}))
+        assert _HAND_ROLLED_PATHS[name]["call"](self._wrapper()) == _HAND_ROLLED_PATHS[name]["result"]
+
+    @pytest.mark.parametrize("name", sorted(_HAND_ROLLED_PATHS))
+    def test_an_empty_success_is_still_an_empty_result(self, monkeypatch, name):
+        # A 204 delete and a graph write with no RETURN are successes.
+        self._serve(monkeypatch, name, httpx.Response(204))
+        assert _HAND_ROLLED_PATHS[name]["call"](self._wrapper()) == _HAND_ROLLED_PATHS[name]["empty"]
+
+
+class TestRedirectOrigin:
+    """Only the origin of a redirect's `Location` is reported, never the rest.
+
+    The helper is the single place that decides what a `Location` may put into an
+    error message, so the cases it must refuse are pinned here rather than only
+    through the response gate.
+    """
+
+    @pytest.mark.parametrize(
+        ("location", "expected"),
+        [
+            ("https://elsewhere.example/login", "https://elsewhere.example"),
+            # A port is part of the origin, and it survives the same way.
+            ("https://elsewhere.example:8443/login?token=abc#frag", "https://elsewhere.example:8443"),
+            # Userinfo is a credential, so it never reaches the message.
+            ("http://user:pw@elsewhere.example/login", "http://elsewhere.example"),
+            # Protocol-relative: a host, but no scheme of its own.
+            ("//elsewhere.example/login", "elsewhere.example"),
+            # No host to name — nothing to report.
+            ("/login", None),
+            ("login.html", None),
+            ("", None),
+            (None, None),
+            # Unparseable: an invalid port, and a malformed IPv6 literal.
+            ("https://elsewhere.example:notaport/login", None),
+            ("http://[not-ipv6/login", None),
+        ],
+    )
+    def test_it_keeps_the_origin_and_drops_everything_else(self, location, expected):
+        assert _redirect_origin(location) == expected
 
 
 class TestFeedback:

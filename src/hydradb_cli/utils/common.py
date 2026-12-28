@@ -5,11 +5,14 @@ import os
 import sys
 
 import httpx
+from rich.markup import escape
 
 from hydradb_cli import __version__, telemetry
 from hydradb_cli.config import (
     DEFAULT_TIMEOUT_SECONDS,
+    ENV_ACL,
     ENV_TIMEOUT_SECONDS,
+    get_acl,
     get_api_key,
     get_base_url,
     get_collection,
@@ -18,6 +21,13 @@ from hydradb_cli.config import (
 )
 from hydradb_cli.hydra import HydraDB, HydraDBClientError, billing_message
 from hydradb_cli.output import print_error, warn_deprecated
+
+# Help for --acl on every command that reads, so the text cannot drift between them.
+ACL_READ_HELP = (
+    "Principals to answer as, repeatable (--acl alice@corp.com --acl 'group:google:eng@corp.com'). "
+    "Restricts results to documents whose access list admits one of them. Defaults to HYDRADB_ACL. "
+    "Omit both to search everything the API key can reach. A blank value is an error."
+)
 
 
 def mask_api_key(key: str) -> str:
@@ -39,8 +49,8 @@ def no_api_key_message() -> str:
         [
             "No API key configured. Choose one option:",
             "1. Hosted HydraDB (recommended):",
-            "   No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable",
-            "   The database is free for 30 days. Claim it to keep it.",
+            "   No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable --email <address>",
+            "   Use the person's own email: only they can claim the database. Unclaimed, it is deleted after 3 days.",
             "   With an account: get an API key at https://dashboard.hydradb.com/keys",
             "   Then run: hydradb login --api-key <key> --database <database>"
             " (no account: copy both from the env file that setup wrote)",
@@ -75,6 +85,35 @@ def require_tenant_id(tenant_id: str | None = None) -> str:
 def resolve_sub_tenant_id(sub_tenant_id: str | None = None) -> str | None:
     """Get the collection (sub-tenant) scope from argument or config (may be None)."""
     return sub_tenant_id or get_collection()
+
+
+def resolve_acl(acl: list[str] | None = None) -> list[str] | None:
+    """Principals a read answers as: ``--acl``, else ``HYDRADB_ACL``, else ``None`` (no filter).
+
+    A blank principal exits with an error. The API reads a list of blank
+    principals as no filter, so an unset shell variable (``--acl "$USER_EMAIL"``)
+    would return restricted items.
+    """
+    if acl is not None:
+        # The API splits a principal on commas on some reads, so "," is blank there too.
+        if not acl or not all(p.replace(",", "").strip() for p in acl):
+            print_error("--acl cannot be blank. Check that the shell variable you pass to it is set.")
+        return acl
+    principals = get_acl()
+    if principals == []:
+        print_error(
+            f"{ENV_ACL} is set but blank. Set it to at least one principal, or unset it to read with no filter."
+        )
+    return principals
+
+
+def format_acl(cfg: dict) -> str:
+    """The ACL default from ``get_full_config`` as Rich markup, for the config displays."""
+    if cfg["acl"] is None:
+        return "[dim](not set)[/dim]"
+    if not cfg["acl"]:
+        return f"[red]blank[/red] [dim]({ENV_ACL} is set but blank: reads without --acl will fail)[/dim]"
+    return f"{escape(', '.join(cfg['acl']))} [dim]({cfg['acl_source']})[/dim]"
 
 
 def resolve_scope_flags(
@@ -210,7 +249,7 @@ def handle_network_error(e: httpx.RequestError) -> None:
 
 def validate_range(value: float, name: str, low: float, high: float) -> None:
     """Validate a numeric value is within [low, high], or exit with error."""
-    if value < low or value > high:
+    if not (low <= value <= high):
         print_error(f"--{name} must be between {low} and {high}, got {value}")
 
 

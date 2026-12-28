@@ -230,7 +230,13 @@ def main(
 
 # ── Canonical commands ───────────────────────────────────────────────────────
 app.command(name="query", help="Retrieve knowledge or memories.")(canonical.query)
-app.command(name="ingest", help="Store memories or knowledge (text or files).")(canonical.ingest)
+app.command(
+    name="ingest",
+    help=(
+        "Store memories or knowledge (text or files). "
+        "--text, --title, --source-id, --user-name, --markdown and --no-infer cannot be used with file arguments."
+    ),
+)(canonical.ingest)
 app.command(name="update", help="Change who can see an item, or merge into its metadata.")(canonical.update)
 app.command(name="list", help="List ingested sources and memories.")(canonical.list_items)
 app.command(name="inspect", help="Fetch a source's content by ID.")(canonical.inspect)

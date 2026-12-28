@@ -28,6 +28,7 @@ _HYDRA_ENV_VARS = (
     "HYDRADB_API_KEY",
     "HYDRADB_DATABASE",
     "HYDRADB_COLLECTION",
+    "HYDRADB_ACL",
     "HYDRADB_BASE_URL",
     "HYDRADB_OUTPUT",
     "HYDRADB_TENANT_ID",
@@ -1642,6 +1643,222 @@ class TestDeleteReportsTheRealCount:
         assert "Deleted 1 knowledge source(s)" in result.stdout
 
 
+class TestDeleteRequiresConfirmation:
+    """An answer with no evidence of a deletion is not a success.
+
+    The wrapper turns a null envelope into ``{}`` and passes an unparseable 2xx
+    body through, so an empty or drifted answer is reachable. Counting the ids
+    that were sent would report a deletion the API never confirmed.
+    """
+
+    def test_an_empty_answer_exits_1_and_claims_nothing(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "Deleted" not in result.stdout
+        assert "did not confirm" in result.stderr
+
+    def test_success_without_a_count_confirms_without_inventing_one(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "did not report a count" in result.stdout
+        assert "Deleted 1" not in result.stdout
+
+    def test_a_message_alone_is_not_a_confirmation(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"message": "accepted"}})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+    def test_a_non_dict_answer_is_not_a_confirmation(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": ["unexpected"]})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+    @pytest.mark.parametrize("answer", [{}, {"message": "accepted"}])
+    def test_json_mode_reports_an_unconfirmed_delete_on_stderr(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": answer})):
+            result = runner.invoke(app, ["-o", "json", "delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        payload = json.loads(result.stderr)
+        assert payload["success"] is False and payload["error"]
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"success": True, "deleted_count": True},
+            {"success": True, "deleted_count": False},
+            {"success": True, "deleted_count": -1},
+            {"success": True, "deleted_count": 2},
+            {"success": True, "deleted_count": "1"},
+            {"success": True, "deleted_count": 1.0},
+        ],
+        ids=["true", "false", "negative", "out-of-range", "string", "float"],
+    )
+    def test_a_malformed_deleted_count_is_rejected(self, answer):
+        # Python's bool is an int, so `deleted_count: true` would count as one
+        # deletion and `false` as zero; a count over the ids sent is impossible.
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": answer})):
+            result = runner.invoke(app, ["delete", "k1", "--kind", "knowledge", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+        assert "deleted_count" in result.stderr
+        assert "Deleted" not in result.stdout
+
+    def test_a_malformed_deleted_count_in_json_mode_keeps_stdout_empty(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"context.delete": {"success": True, "deleted_count": True}})):
+            result = runner.invoke(app, ["-o", "json", "delete", "k1", "--kind", "knowledge", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        payload = json.loads(result.stderr)
+        assert payload["success"] is False and "deleted_count" in payload["error"]
+
+
+class TestDatabaseDeleteRequiresConfirmation:
+    """A 2xx is not a deletion: the SDK can hand back an empty data payload.
+
+    ``database delete`` (and the deprecated ``tenant delete`` that shares it)
+    reports a deletion only on an explicit answer: the exact status
+    ``deletion_scheduled`` for a scheduled cleanup, a known terminal status,
+    or a bare ``success: true`` with no status. Anything else exits 1.
+    """
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {},
+            {"success": False},
+            {"error": "database is locked"},
+            {"message": "accepted"},
+            {"status": "not_scheduled"},
+            {"status": "unscheduled"},
+            {"status": "pending"},
+            {"success": True, "status": "pending"},
+            {"success": True, "status": "pending", "message": "accepted"},
+            {"success": True, "status": "not_scheduled"},
+            {"status": "unknown"},
+            {"status": "deletion_scheduled\n"},
+            {"status": "Deletion_Scheduled"},
+            ["unexpected"],
+        ],
+        ids=[
+            "empty",
+            "success-false",
+            "error",
+            "message-only",
+            "not-scheduled",
+            "unscheduled",
+            "pending",
+            "success-pending",
+            "success-pending-message",
+            "success-not-scheduled",
+            "unknown-status",
+            "status-trailing-newline",
+            "status-wrong-case",
+            "non-dict",
+        ],
+    )
+    def test_an_answer_without_a_confirmation_exits_1(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+        assert "deleted" not in result.stdout.lower()
+        assert "scheduled" not in result.stdout.lower()
+
+    @pytest.mark.parametrize("status", ["not_scheduled", "unscheduled", "pending", "unknown"])
+    def test_an_unconfirmed_status_is_surfaced_and_not_called_scheduled(self, status):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": status}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert status in result.stderr
+        assert "scheduled for deletion" not in result.stdout.lower()
+
+    def test_the_recorded_scheduled_answer_is_reported_as_scheduled(self):
+        _auth()
+        # The recorded real shape (tests/e2e/sim/fixtures.json, databases.delete).
+        # It has no `success` key; deletion is asynchronous.
+        answer = {
+            "database": "e2e-cli-recorded",
+            "message": "Tenant deregistered. Background cleanup is in progress.",
+            "status": "deletion_scheduled",
+            "tenant_id": "e2e-cli-recorded",
+        }
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "e2e-cli-recorded", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "scheduled for deletion" in result.stdout
+        assert "Cleanup runs in the background." in result.stdout
+        assert "did not confirm" not in result.stderr
+
+    def test_the_exact_scheduled_status_is_scheduled(self):
+        _auth()
+        answer = {"success": True, "status": "deletion_scheduled", "message": "Tenant deregistered."}
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "scheduled for deletion" in result.stdout
+        assert "Tenant deregistered." in result.stdout
+        assert "deleted" not in result.stdout.lower()
+
+    def test_explicit_success_without_a_status_confirms_deletion(self):
+        # A bare `success: true` (no status) is the maintainer's "success: true
+        # means deleted" case.
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"success": True}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "Database db1 deleted." in result.stdout
+
+    @pytest.mark.parametrize("status", ["deleted", "dropped", "done", "completed"])
+    def test_a_done_status_is_reported_as_deleted(self, status):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": status}})):
+            result = runner.invoke(app, ["database", "delete", "db1", "--yes"], env=_WIDE)
+        assert result.exit_code == 0, result.output
+        assert "Database db1 deleted." in result.stdout
+        assert "did not confirm" not in result.stderr
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"success": False},
+            {"message": "accepted"},
+            {"success": True, "status": "pending", "message": "accepted"},
+            {"status": "not_scheduled"},
+            {"status": "deletion_scheduled\n"},
+            {"status": "Deletion_Scheduled"},
+        ],
+        ids=["success-false", "message-only", "success-pending", "not-scheduled", "trailing-newline", "wrong-case"],
+    )
+    def test_json_mode_keeps_an_unconfirmed_answer_off_stdout(self, answer):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": answer})):
+            result = runner.invoke(app, ["-o", "json", "database", "delete", "db1", "--yes"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert json.loads(result.stderr)["success"] is False
+
+    def test_the_tenant_alias_shares_the_unconfirmed_check(self):
+        _auth()
+        with _patch_wrapper(_wrapper(**{"databases.delete": {"status": "not_scheduled"}})):
+            result = runner.invoke(app, ["tenant", "delete", "t1", "--yes"], env=_WIDE)
+        assert result.exit_code == 1
+        assert "did not confirm" in result.stderr
+
+
 class TestIdsAreNeverCut:
     """OSS-109: an id is copied into inspect/delete, so it must print whole at 80 columns."""
 
@@ -1946,8 +2163,8 @@ class TestNoApiKeyChoice:
     """No API key: print hosted first, then local dev mode, with exact commands."""
 
     HOSTED = "1. Hosted HydraDB (recommended):"
-    CLAIMABLE = "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable"
-    THIRTY_DAYS = "The database is free for 30 days. Claim it to keep it."
+    CLAIMABLE = "No account: npx -y @hydradb/setup@latest init -y --agent generic --claimable --email <address>"
+    THREE_DAYS = "Use the person's own email: only they can claim the database. Unclaimed, it is deleted after 3 days."
     KEY_URL = "With an account: get an API key at https://dashboard.hydradb.com/keys"
     LOGIN = (
         "Then run: hydradb login --api-key <key> --database <database>"
@@ -1961,7 +2178,7 @@ class TestNoApiKeyChoice:
         order = [
             self.HOSTED,
             self.CLAIMABLE,
-            self.THIRTY_DAYS,
+            self.THREE_DAYS,
             self.KEY_URL,
             self.LOGIN,
             self.LOCAL,
@@ -3021,6 +3238,92 @@ class TestReadsDefaultToBothKinds:
 
 
 # ── OSS-155: delete finds the kind; errors carry the request id ──────────────
+
+
+class TestReadAcl:
+    """Who a read answers as. A blank principal must never reach the API, which reads it as no filter."""
+
+    # command line -> the wrapper method that it calls
+    READS = {
+        "query": (["query", "q"], "context.query"),
+        "list": (["list"], "context.list"),
+        "inspect": (["inspect", "s1"], "context.inspect"),
+        "relations": (["relations", "s1", "--kind", "knowledge"], "context.relations"),
+        "subgraph": (["subgraph", "s1"], "context.subgraph"),
+        "recall full": (["recall", "full", "q"], "context.query"),
+        "recall preferences": (["recall", "preferences", "q"], "context.query"),
+        "recall keyword": (["recall", "keyword", "q"], "context.query"),
+        "memories list": (["memories", "list"], "context.list"),
+        "fetch content": (["fetch", "content", "s1"], "context.inspect"),
+        "fetch sources": (["fetch", "sources"], "context.list"),
+        "fetch relations": (["fetch", "relations", "s1", "--is-knowledge"], "context.relations"),
+    }
+
+    @staticmethod
+    def _run(argv, method):
+        """Run a read; returns the result and the wrapper method it should call."""
+        _auth()
+        w = _wrapper(**{method: {}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, argv, env=_WIDE)
+        return result, getattr(w.context, method.split(".")[1])
+
+    @pytest.mark.parametrize("env", [None, "alice@corp.com"])
+    @pytest.mark.parametrize("values", [[""], ["  "], [","], [" , "], ["bob@corp.com", ""], ["", "bob@corp.com"]])
+    @pytest.mark.parametrize("read", READS)
+    def test_blank_flag_is_refused(self, monkeypatch, read, values, env):
+        if env:
+            monkeypatch.setenv("HYDRADB_ACL", env)
+        argv, method = self.READS[read]
+        result, call = self._run([*argv, *(arg for v in values for arg in ("--acl", v))], method)
+        assert result.exit_code == 1
+        assert "--acl cannot be blank" in _flat(result.output)
+        call.assert_not_called()
+
+    @pytest.mark.parametrize("raw", ["", "  ", " , "])
+    @pytest.mark.parametrize("read", READS)
+    def test_blank_env_is_refused(self, monkeypatch, read, raw):
+        monkeypatch.setenv("HYDRADB_ACL", raw)
+        result, call = self._run(*self.READS[read])
+        assert result.exit_code == 1
+        assert "HYDRADB_ACL is set but blank" in _flat(result.output)
+        call.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("env", "flags", "sent"),
+        [
+            (None, [], None),
+            ("alice@corp.com, eng@corp.com", [], ["alice@corp.com", "eng@corp.com"]),
+            ("alice@corp.com", ["--acl", "bob@corp.com"], ["bob@corp.com"]),
+            ("", ["--acl", "bob@corp.com"], ["bob@corp.com"]),
+        ],
+        ids=["unset_is_no_filter", "env_is_the_default", "flag_wins", "flag_wins_over_blank_env"],
+    )
+    @pytest.mark.parametrize("read", READS)
+    def test_principals_sent(self, monkeypatch, read, env, flags, sent):
+        if env is not None:
+            monkeypatch.setenv("HYDRADB_ACL", env)
+        argv, method = self.READS[read]
+        result, call = self._run([*argv, *flags], method)
+        assert result.exit_code == 0, result.output
+        assert call.call_args.kwargs["acl"] == sent
+
+    @pytest.mark.parametrize("read", READS)
+    def test_help_names_the_variable(self, read):
+        assert "HYDRADB_ACL" in _help_text(*read.split())
+
+    @pytest.mark.parametrize(
+        ("raw", "shown"),
+        [(None, "(not set)"), ("alice@corp.com", "alice@corp.com (env)"), ("", "HYDRADB_ACL is set but blank")],
+    )
+    @pytest.mark.parametrize("command", [["doctor"], ["whoami"], ["config", "show"]])
+    def test_config_displays_show_the_default(self, monkeypatch, command, raw, shown):
+        if raw is not None:
+            monkeypatch.setenv("HYDRADB_ACL", raw)
+        result, _ = self._run(command, "databases.readiness")
+        assert result.exit_code == 0, result.output
+        row = next(line for line in _lines(result) if line.strip("│ ").lower().startswith("acl"))
+        assert shown in row
 
 
 def _listing(knowledge=(), memory=()):

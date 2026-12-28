@@ -84,7 +84,7 @@ ENV PATH="/root/.local/bin:$PATH"
 
 The installer uses the first method that works:
 
-1. `pipx`, if `pipx` is on your `PATH`.
+1. `pipx`, if `pipx` is on your `PATH` and you can write to its directories (`PIPX_HOME` and `PIPX_BIN_DIR`).
 2. A private virtual environment in `~/.local/share/hydradb-cli/venv` (`$XDG_DATA_HOME/hydradb-cli/venv` if you set `XDG_DATA_HOME`), with a link to `hydradb` in `~/.local/bin`. Python must have the `venv` module and either `ensurepip` or pip 22.3 or higher.
 3. `pip install --user`, only if your Python allows it. Debian 12, Ubuntu 24.04 and Homebrew mark their Python as "externally managed" (PEP 668), so pip refuses `--user` there.
 4. If no method works, the installer stops and tells you what to install.
@@ -209,11 +209,12 @@ The CLI keeps its config and API key in `~/.hydradb/`. The uninstall does not re
 Run this in your project's folder:
 
 ```bash
-npx -y @hydradb/setup@latest init -y --agent generic --claimable
+npx -y @hydradb/setup@latest init -y --agent generic --claimable --email <address>
 ```
 
-It creates a claimable database and writes `HYDRADB_API_KEY` and `HYDRADB_DATABASE` to the project's env file. Use
-those two values below. Claim the database later to keep it.
+Use your own email address: only you can claim the database. The command creates a claimable database and writes
+`HYDRADB_API_KEY` and `HYDRADB_DATABASE` to the project's env file. Use those two values below. Claim the database
+within 3 days to keep it. After that it is deleted.
 
 ### With a key
 
@@ -346,6 +347,7 @@ Retrieve knowledge or memories — the single entry point for search.
 | `--graph-context` / `--no-graph-context` | Include knowledge graph relations |
 | `--context` | Additional context to guide retrieval |
 | `--title` | Exact document title to search inside; repeat the flag for multiple titles |
+| `--acl` | Principal to answer as, repeatable. Defaults to `HYDRADB_ACL`. Omit both to search everything the API key can reach. A blank value is an error |
 
 ```bash
 hydradb query "What did the team say about pricing?"
@@ -469,6 +471,10 @@ one of `--acl`, `--private` and `--public`. An item outside the default collecti
 `--collection`. `query`, `list`, `inspect`, `relations` and `subgraph` take the same `--acl`
 to answer as those principals.
 
+On those reads, a blank `--acl` (`--acl ""`, for example from an unset shell variable) fails with
+exit code 1, because the API reads it as no filter. A `HYDRADB_ACL` that is set but blank fails
+in the same way when `--acl` is omitted. To read with no filter, omit `--acl` and unset `HYDRADB_ACL`.
+
 ---
 
 ### list / inspect / relations / subgraph / verify
@@ -477,10 +483,10 @@ Browse and read back what you have stored.
 
 | Command | What it does | Key options |
 |---------|--------------|-------------|
-| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size` |
-| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`) |
-| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit` |
-| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources` |
+| `list` | Lists ingested sources and memories. `--kind` is `memory`, `knowledge`, or `all` (the default) | `--kind`, `--page`, `--page-size`, `--acl` |
+| `inspect <id>` | Fetches a source's content or a presigned download URL | `--mode` (`content`, `url`, `both`), `--acl` |
+| `relations <id>` | Knowledge graph triplets linked to a source or memory. Without `--kind` (or with `all`) it reads knowledge, then memory when knowledge has none | `--kind`, `--limit`, `--acl` |
+| `subgraph <id>` | Everything connected to one item — its thread, replies, parents, children, links — traversed breadth-first | `--kind`, `--depth`, `--max-sources`, `--acl` |
 | `verify <ids...>` | Checks indexing progress of uploaded sources | — |
 
 ```bash
@@ -646,6 +652,11 @@ range. A row whose `id` field differs from `--key` gets a warning: the node id i
 engine stores it, and the newer engine refuses the load with a hint that it needs
 whole-number ids.
 
+`graph load` changes only the fields that a row has. Other properties of the node stay
+as they are. Rows with different fields go in separate requests, so a file with many
+different sets of fields sends more requests. To remove a property, write it as `null`:
+the previous engine removes it, and the newer engine refuses a `null`.
+
 Requests are capped at 256 KiB (enforced locally, before upload) and large result sets
 are truncated server-side — paginate with `ORDER BY ... SKIP $offset LIMIT $limit`.
 
@@ -783,6 +794,7 @@ hydradb config set base_url https://api.hydradb.com
 | `HYDRADB_API_KEY` | API key (overrides config file) | `HYDRA_DB_API_KEY` |
 | `HYDRADB_DATABASE` | Default database (overrides config file) | `HYDRA_DB_TENANT_ID` |
 | `HYDRADB_COLLECTION` | Default collection (overrides config file) | `HYDRA_DB_SUB_TENANT_ID` |
+| `HYDRADB_ACL` | Default `--acl` principals for reads, separated by commas or spaces. `--acl` on the command line wins. Set but blank is an error; unset it to read with no filter | — |
 | `HYDRADB_BASE_URL` | API base URL (default `https://api.hydradb.com`) | `HYDRA_DB_BASE_URL`, `HYDRADB_API_URL` |
 | `HYDRADB_OUTPUT` | Default output format — `human` or `json` | — |
 | `HYDRADB_GRAPH_COLLECTION` | Default graph collection for `hydradb graph` (default `default`) | — |

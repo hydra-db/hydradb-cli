@@ -28,6 +28,8 @@ ALL_SCENARIOS=(
   d12-pip d12-pipx
   fedora-pip fedora-pipx
   slim slim-upgrade slim-root slim-root-refuse
+  u24-pipx-blocked u24-pipx-blocked-novenv u22-pipx-blocked
+  u24-pipx-fails u24-pipx-otherhome
   bash32
 )
 
@@ -54,6 +56,8 @@ scenario_packages() {
     *-pip) echo "python3 python3-pip" ;;
     *-pip-venv) echo "python3 python3-pip python3-venv" ;;
     *-pipx | *-pipx-other | *-pipx-link) echo "python3 pipx" ;;
+    u24-pipx-blocked-novenv) echo "python3 pipx" ;;
+    *-pipx-blocked | u24-pipx-fails | u24-pipx-otherhome) echo "python3 python3-venv pipx" ;;
     *-pyonly) echo "python3" ;;
     slim | slim-*) echo "" ;;
     bash32) echo "python3 curl" ;;
@@ -83,6 +87,11 @@ build_image() {
     # pipx is hidden until the test adds /opt/pipx to PATH, so the first
     # install uses a venv and pipx shows up later.
     u24-venv-pipx) extra="RUN mkdir /opt/pipx && mv /usr/bin/pipx /opt/pipx/pipx\n" ;;
+    # A shared pipx home that belongs to root.
+    *-pipx-blocked) extra="RUN mkdir -p /opt/shared/bin\n" ;;
+    # pipx on Debian depends on python3-venv, so the venv modules are removed
+    # by hand, and there is no pip: no method is left.
+    u24-pipx-blocked-novenv) extra="RUN mkdir -p /opt/shared/bin && rm -rf /usr/lib/python3*/ensurepip /usr/lib/python3*/venv\n" ;;
   esac
   printf "FROM %s\nRUN %s\n${extra}USER %s\nWORKDIR %s\n" "$base" "$install" "$user" "$([ "$user" = root ] && echo /root || echo /home/u)" |
     docker build -q -t "hydradb-cli-install-test:${name}" - >/dev/null
@@ -342,6 +351,78 @@ case "$SCENARIO" in
     check "a re-run with an unrelated link stops" "fail:HYDRADB_CLI_FORCE=1" bash /installer
     expect "the unrelated link is not changed" test "$(readlink "$HOME/.local/bin/hydradb")" = "$HOME/other/tool"
     check "HYDRADB_CLI_FORCE=1 replaces it" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
+    exit "$fails"
+    ;;
+  *-pipx-blocked)
+    # PIPX_HOME or PIPX_BIN_DIR of another user: no traceback, a venv instead.
+    for vars in "PIPX_HOME=/opt/shared" "PIPX_BIN_DIR=/opt/shared/bin" "PIPX_HOME=/opt/shared PIPX_BIN_DIR=/opt/shared/bin"; do
+      # shellcheck disable=SC2086 # two assignments, split on purpose.
+      check "install with $vars" "$LATEST" env $vars bash /installer
+      expect "the venv method was used" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with venv'" _ "$LAST_OUT"
+      expect "the output names the directory" sh -c "printf '%s' \"\$1\" | grep -q 'cannot write to its directory /opt/shared'" _ "$LAST_OUT"
+      expect "no traceback" sh -c "! printf '%s' \"\$1\" | grep -q Traceback" _ "$LAST_OUT"
+      expect "pipx installed nothing" sh -c "! pipx list 2>/dev/null | grep -q hydradb-cli"
+      # shellcheck disable=SC2086
+      check "re-run with $vars" "$LATEST" env $vars bash /installer
+      rm -rf "$HOME/.local"
+    done
+    # A package in a pipx home that became read-only: stop, no second copy.
+    check "install $OLD in a pipx home" "$OLD" env PIPX_HOME="$HOME/ro" HYDRADB_CLI_VERSION="$OLD" bash /installer
+    chmod a-w "$HOME/ro" "$HOME/ro/venvs"
+    check "an update in a read-only pipx home stops" "fail:pipx already has hydradb-cli" env PIPX_HOME="$HOME/ro" bash /installer
+    expect "no second copy in a venv" test ! -e "$VENV"
+    chmod u+w "$HOME/ro" "$HOME/ro/venvs"
+    rm -rf "$HOME/.local" "$HOME/ro"
+    check "writable pipx directories still use pipx" "$LATEST" env PIPX_HOME="$HOME/new/pipx" PIPX_BIN_DIR="$HOME/.local/bin" bash /installer
+    expect "the pipx method was used" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with pipx'" _ "$LAST_OUT"
+    exit "$fails"
+    ;;
+  u24-pipx-blocked-novenv)
+    check "a blocked pipx and no other method stops" "fail:pipx cannot be used" env PIPX_HOME=/opt/shared bash /installer
+    expect "the help names the variables" sh -c "printf '%s' \"\$1\" | grep -q 'set PIPX_HOME and PIPX_BIN_DIR to directories that you own'" _ "$LAST_OUT"
+    expect "no traceback" sh -c "! printf '%s' \"\$1\" | grep -q Traceback" _ "$LAST_OUT"
+    exit "$fails"
+    ;;
+  u24-pipx-fails)
+    # A pipx that installs the package and then exits 1, as it does when only
+    # the link fails.
+    mkdir "$HOME/shim"
+    printf '%s\n' '#!/bin/sh' '[ "$1 $FAIL" = "uninstall install uninstall" ] && exit 1' '/usr/bin/pipx "$@"' 'rc=$?' 'case " $FAIL " in *" $1 "*) exit 1 ;; esac' 'exit $rc' >"$HOME/shim/pipx"
+    chmod +x "$HOME/shim/pipx"
+    check "pipx fails, the venv is used" "$LATEST" env FAIL=install PATH="$HOME/shim:$PATH" bash /installer
+    expect "the venv method was used" sh -c "printf '%s' \"\$1\" | grep -q 'Installed successfully with venv'" _ "$LAST_OUT"
+    expect "pipx keeps no partial install" sh -c "! pipx list 2>/dev/null | grep -q hydradb-cli"
+    rm -rf "$HOME/.local"
+    check "a cleanup that fails stops" "fail:left a partial install" env FAIL="install uninstall" PATH="$HOME/shim:$PATH" bash /installer
+    expect "no second copy next to the partial install" test ! -e "$VENV"
+    # An update that fails must stop, and must not make a second copy.
+    rm -rf "$HOME/.local"
+    check "install with pipx" "$LATEST" bash /installer
+    check "a failed pipx update stops" "fail:pipx could not update" env FAIL=install PATH="$HOME/shim:$PATH" bash /installer
+    # A listing that fails must not look like "not installed": the package
+    # that was there before must stay.
+    check "a failed update with a failed listing stops" "fail:pipx could not update" env FAIL="install list" PATH="$HOME/shim:$PATH" bash /installer
+    expect "the package is still there" sh -c "hydradb --version | grep -q '$LATEST'"
+    expect "no second copy in a venv" test ! -e "$VENV"
+    exit "$fails"
+    ;;
+  u24-pipx-otherhome)
+    # ~/.local/bin/hydradb from another pipx home: name that home and version.
+    other="$HOME/o'ther"
+    check "install $OLD in another pipx home" "$OLD" env PIPX_HOME="$other" HYDRADB_CLI_VERSION="$OLD" bash /installer
+    # The installer must read the version without running that command.
+    mv "$other/venvs/hydradb-cli/bin/hydradb" "$HOME/real"
+    printf '#!/bin/sh\ntouch "%s/was-run"\n' "$HOME" >"$other/venvs/hydradb-cli/bin/hydradb"
+    chmod +x "$other/venvs/hydradb-cli/bin/hydradb"
+    check "the default pipx home stops" "fail:hydradb-cli ($OLD) that pipx installed in another pipx home, $other." bash /installer
+    expect "the other command was not run" test ! -e "$HOME/was-run"
+    mv "$HOME/real" "$other/venvs/hydradb-cli/bin/hydradb"
+    expect "the old copy is not changed" sh -c "hydradb --version | grep -q '$OLD'"
+    # Run the assignment from the message, to check its quoting.
+    assignment="$(printf '%s' "$LAST_OUT" | sed -n 's/.*| \(PIPX_HOME=.*\) bash$/\1/p')"
+    check "the command from the message updates it" "$LATEST" bash -c "$assignment bash /installer"
+    expect "the update used the other pipx home" sh -c "ls -d \"\$1\"/venvs/hydradb-cli/lib/python*/site-packages/hydradb_cli-$LATEST.dist-info >/dev/null" _ "$other"
+    check "HYDRADB_CLI_FORCE=1 replaces the link" "$LATEST" env HYDRADB_CLI_FORCE=1 bash /installer
     exit "$fails"
     ;;
   u22-pip-other)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -251,9 +252,55 @@ def _is_whole_number_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _whole_number_hint(batch: list[dict], key: str, start: int) -> str | None:
+def _group_by_fields(rows: list[dict], key: str) -> list[list[int]]:
+    """Group the row indexes so that all rows of a group have the same fields.
+
+    One query sets the same properties on every row it gets, and a property
+    that a row does not have is null there, which removes the stored value.
+
+    The last row for a node wins, so a row never joins a group that is sent
+    before the group of an earlier row for the same node.
+    """
+    groups: list[list[int]] = []
+    newest: dict[frozenset[str], int] = {}  # fields -> the last group with these fields
+    sent_in: dict[Any, int] = {}  # node id -> the group of its latest row
+    for i, row in enumerate(rows):
+        fields = frozenset(row) - {"id"}
+        # A list is a valid id on the previous engine and cannot be a dict key.
+        # All list ids share one entry, which only keeps more of the file order.
+        node = None if isinstance(row[key], list) else row[key]
+        group = newest.get(fields, -1)
+        if group < sent_in.get(node, 0):
+            group = newest[fields] = len(groups)
+            groups.append([])
+        groups[group].append(i)
+        sent_in[node] = group
+    return groups
+
+
+def _split_over_cap(batch: list[int], sizes: list[int], room: int, chunk: int) -> list[list[int]]:
+    """Split a batch that is over the request cap only because of the grouping.
+
+    Grouping can put the wide rows of several file chunks in one batch. A cut
+    goes only between file chunks, so a file whose own chunks fit always loads.
+    The caller refuses a file chunk that is too large alone.
+    """
+    parts: list[list[int]] = [[]]
+    used = 0
+    for _, rows in groupby(batch, key=lambda i: i // chunk):
+        piece = list(rows)
+        size = sum(sizes[i] for i in piece)
+        if parts[-1] and used + size > room:
+            parts.append([])
+            used = 0
+        parts[-1] += piece
+        used += size
+    return parts
+
+
+def _whole_number_hint(rows: list[dict], batch: list[int], key: str, loaded: int) -> str | None:
     """Explain a refused batch whose --key values are not all whole numbers."""
-    not_whole = [start + i for i, row in enumerate(batch) if not _is_whole_number_id(row[key])]
+    not_whole = [i for i in batch if not _is_whole_number_id(rows[i][key])]
     if not not_whole:
         return None
     shown = ", ".join(str(i) for i in not_whole[:5])
@@ -261,8 +308,8 @@ def _whole_number_hint(batch: list[dict], key: str, start: int) -> str | None:
         f"This graph engine needs whole-number ids: every '{key}' value must be a non-negative "
         f"integer. Other values at row index: {shown}{' ...' if len(not_whole) > 5 else ''}."
     )
-    if start:
-        hint += f" The first {start} row(s) were loaded."
+    if loaded:
+        hint += f" {loaded} row(s) were loaded before this batch."
     return hint
 
 
@@ -284,6 +331,9 @@ def load(
     the node id. The newer graph engine needs it to be a non-negative integer,
     and refuses the load otherwise. The load MERGEs on that id, so you can run
     a load again after it fails part-way.
+
+    A row changes only the fields that it has. Other properties of the node
+    stay as they are. Rows with different fields go in separate requests.
 
     No value may be an object, a NaN or infinity, or an integer outside the
     64-bit range. The command checks the whole file before it sends a row.
@@ -369,8 +419,7 @@ def load(
                 print_warning(message)
 
     # Every property name is written into the query text, so each one must be
-    # a bare identifier, like the label and the key. Rows may differ in their
-    # fields, so take every field any row has.
+    # a bare identifier, like the label and the key.
     properties: list[str] = [name for name in dict.fromkeys(f for row in rows for f in row) if name != "id"]
     bad = [name for name in properties if not CYPHER_IDENTIFIER.match(name)]
     if bad:
@@ -380,39 +429,49 @@ def load(
         )
 
     wrapper = get_wrapper()
+    separator = len(", ")
+    sizes = [body_size(row) + separator for row in rows]
     # The node upsert shape HydraDB accepts: MERGE on the integer id with no
     # label, then set exactly one label and each property by name. HydraDB
     # refuses a label inside MERGE and `SET n += row`.
-    assignments = "".join(f", n.{name} = row.{name}" for name in properties)
-    cypher = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:{label}{assignments}"
+    batches: list[tuple[str, list[int]]] = []
+    oversized = 0
+    for group in _group_by_fields(rows, key):
+        assignments = "".join(f", n.{name} = row.{name}" for name in rows[group[0]] if name != "id")
+        cypher = f"UNWIND $rows AS row MERGE (n {{id: row.{key}}}) SET n:{label}{assignments}"
+        empty_request = {
+            "database": database or wrapper.default_database or "",
+            "collection": collection or wrapper.default_graph_collection,
+            "query": cypher,
+            "params": {"rows": []},
+        }
+        # The last row has no separator after it.
+        room = MAX_BODY_BYTES - body_size(empty_request) + separator
+        # Check each file chunk before the group is cut into batches: a cut can
+        # go through a file chunk and hide that its rows are over the cap. When
+        # every file chunk fits, every batch below fits too.
+        oversized += sum(sum(sizes[i] for i in piece) > room for _, piece in groupby(group, key=lambda i: i // chunk))
+        for i in range(0, len(group), chunk):
+            batches += [(cypher, part) for part in _split_over_cap(group[i : i + chunk], sizes, room, chunk)]
 
-    batches = [rows[i : i + chunk] for i in range(0, len(rows), chunk)]
-    oversized = [
-        i
-        for i, batch in enumerate(batches)
-        if body_size(
-            {
-                "database": database or wrapper.default_database or "",
-                "collection": collection or wrapper.default_graph_collection,
-                "query": cypher,
-                "params": {"rows": batch},
-            }
-        )
-        > MAX_BODY_BYTES
-    ]
     if oversized:
         print_error(
-            f"{len(oversized)} batch(es) exceed the {MAX_BODY_BYTES // 1024} KiB request cap at "
+            f"{oversized} batch(es) exceed the {MAX_BODY_BYTES // 1024} KiB request cap at "
             f"--chunk {chunk}. Nothing was loaded — re-run with a smaller --chunk."
         )
 
     loaded = 0
-    for index, batch in enumerate(batches, 1):
+    for index, (cypher, batch) in enumerate(batches, 1):
         try:
             with spinner(f"Loading batch {index}/{len(batches)}..."):
-                wrapper.graph.query(query=cypher, params={"rows": batch}, database=database, collection=collection)
+                wrapper.graph.query(
+                    query=cypher,
+                    params={"rows": [rows[r] for r in batch]},
+                    database=database,
+                    collection=collection,
+                )
         except HydraDBClientError as e:
-            handle_api_error(e, hint=_whole_number_hint(batch, key, loaded) if e.status_code == 400 else None)
+            handle_api_error(e, hint=_whole_number_hint(rows, batch, key, loaded) if e.status_code == 400 else None)
         loaded += len(batch)
 
     if get_output_format() == "json":

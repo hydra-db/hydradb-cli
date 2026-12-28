@@ -11,14 +11,15 @@
 # (typer, httpx, rich, hydradb-sdk) still resolve from PyPI as usual.
 #
 # Install methods, in this order:
-#   1. pipx, when pipx is on PATH.
+#   1. pipx, when pipx is on PATH and you can write to its directories.
 #   2. A private virtual environment in ~/.local/share/hydradb-cli/venv, with
 #      a symlink in ~/.local/bin. This works on Debian and Ubuntu, where
 #      `pip install --user` is refused (PEP 668), and it does not need the
 #      python3-venv package if pip is installed.
 #   3. pip install --user, only when Python allows it (no PEP 668 marker).
 #   4. Otherwise stop, and tell the user what to install.
-# A re-run keeps the method that the existing install used.
+# A re-run keeps the method that the existing install used. If pipx fails on a
+# first install, the next method is used.
 #
 # Run it as your user, not with sudo. To install for root on purpose (for
 # example in a container or a CI job), set the variable for bash:
@@ -47,10 +48,15 @@ MARKER="${VENV_DIR}/.installed-by-hydradb-cli-installer"
 
 PIP_FLAGS=(--disable-pip-version-check --no-input)
 LINK_SKIPPED=0
+# Set to 1 when pipx is there but cannot be used, so the next method is chosen.
+SKIP_PIPX=0
 # The Python of an old pip --user copy of this CLI that is in the way, if any.
 LINK_OLD_PIP=""
 PIP_LOG=""
 trap 'rm -f "$PIP_LOG"' EXIT
+# pipx handles Ctrl-C itself and exits 1. Without this trap, that looks like a
+# failed install and the next method starts.
+trap 'exit 130' INT
 
 # Colour only on a terminal, so logs and pasted bug reports stay plain.
 if [ -t 1 ]; then OUT_ON='\033[1;34m' OUT_OFF='\033[0m'; else OUT_ON='' OUT_OFF=''; fi
@@ -396,6 +402,40 @@ pipx_venvs_dir() {
   pipx environment --value PIPX_LOCAL_VENVS 2>/dev/null || printf '%s' "${PIPX_HOME:-$HOME/.local/pipx}/venvs"
 }
 
+pipx_home_dir() {
+  pipx environment --value PIPX_HOME 2>/dev/null || printf '%s' "${PIPX_HOME:-$HOME/.local/pipx}"
+}
+
+# True when $1 is a directory that this user can write to, or can make.
+can_write_dir() {
+  local dir="$1"
+  while [ ! -e "$dir" ]; do
+    dir="$(dirname "$dir")"
+  done
+  [ -d "$dir" ] && [ -w "$dir" ] && [ -x "$dir" ]
+}
+
+# Print the first pipx directory that this user cannot write to. Return 1 when
+# all are fine. PIPX_HOME and PIPX_BIN_DIR can point to a shared directory of
+# another user (CI images, agent sandboxes); pipx then stops with a traceback.
+pipx_blocked_dir() {
+  local dir
+  for dir in "$(pipx_home_dir)" "$(pipx_venvs_dir)" "$(pipx_bin_dir)"; do
+    if ! can_write_dir "$dir"; then
+      printf '%s' "$dir"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# True when pipx has this package. It looks at the directory, because `pipx
+# list` also fails when pipx cannot write to its home, and a failed listing
+# must not look like "not installed".
+pipx_venv_exists() {
+  [ -e "$(pipx_venvs_dir)/${PACKAGE_NAME}" ]
+}
+
 # True when $1 resolves into pipx's venv of this package. When that cannot be
 # shown, the file is not ours, so it is replaced only with HYDRADB_CLI_FORCE=1.
 is_pipx_link() {
@@ -408,6 +448,35 @@ is_pipx_link() {
   esac
 }
 
+# When $1 is this CLI from a pipx home that is not the current one, print that
+# home. Return 1 when it is not.
+other_pipx_home() {
+  local real suffix="/venvs/${PACKAGE_NAME}/bin/${COMMAND_NAME}"
+  [ -L "$1" ] || return 1
+  real="$(real_path "$1")"
+  case "$real" in
+    *"$suffix") printf '%s' "${real%"$suffix"}" ;;
+    *) return 1 ;;
+  esac
+}
+
+# The version comes from the package metadata. The command itself is not run:
+# it is not from this install, and another user can own it.
+other_pipx_text() {
+  local info version="unknown version" home
+  for info in "${2}/venvs/${PACKAGE_NAME}"/lib/python*/site-packages/"${PACKAGE_NAME//-/_}"-*.dist-info; do
+    if [ -d "$info" ]; then
+      version="${info##*/"${PACKAGE_NAME//-/_}"-}"
+      version="${version%.dist-info}"
+    fi
+  done
+  home="$(printf '%q' "$2")"
+  printf '%s' "${1} is ${PACKAGE_NAME} (${version}) that pipx installed in another pipx home, ${2}. It was not changed.
+  To update that copy, run the installer with its pipx home:
+    curl -fsSL https://cli.hydradb.com/install | PIPX_HOME=${home} bash
+  Or run the installer again with HYDRADB_CLI_FORCE=1 to replace the link."
+}
+
 pipx_other_file_text() {
   printf '%s' "${1} already exists and was not made by pipx. It was not changed.
   Remove that file and run the installer again, or run it again with HYDRADB_CLI_FORCE=1 to replace it."
@@ -417,18 +486,24 @@ pipx_other_file_text() {
 # pipx runs when that file is not pipx's, so nothing is installed half-way
 # and a re-run cannot delete it.
 check_pipx_target() {
-  local link="$1/${COMMAND_NAME}" python
+  local link="$1/${COMMAND_NAME}" python home
   if [ "$FORCE" = "1" ] || { [ ! -e "$link" ] && [ ! -L "$link" ]; } || is_pipx_link "$link"; then
     return 0
   fi
   if python="$(old_pip_script_python "$link")"; then
     fail "$(old_pip_text "$link" "$python")"
   fi
+  if home="$(other_pipx_home "$link")"; then
+    fail "$(other_pipx_text "$link" "$home")"
+  fi
   fail "$(pipx_other_file_text "$link")"
 }
 
+# Returns 1 when pipx fails on a first install; nothing of it is left then, so
+# another method can be used. A failed update stops, because a second copy next
+# to the one that pipx has would only hide the problem.
 install_with_pipx() {
-  local bin_dir
+  local bin_dir had_package=0
   bin_dir="$(pipx_bin_dir)"
   remove_our_broken_link "$bin_dir"
   check_pipx_target "$bin_dir"
@@ -436,18 +511,32 @@ install_with_pipx() {
   info "Installing with pipx"
   # The spec is a URL, so pipx cannot resolve an upgrade from it; a forced
   # install is the only path that reliably replaces an existing version.
-  if [ "$FORCE" = "1" ] || pipx_has_package; then
-    pipx install --force "$WHEEL_URL"
-  else
-    pipx install "$WHEEL_URL"
+  if pipx_venv_exists; then
+    had_package=1
   fi
+  if [ "$FORCE" = "1" ] || [ "$had_package" = "1" ]; then
+    pipx install --force "$WHEEL_URL" && return 0
+  else
+    pipx install "$WHEEL_URL" && return 0
+  fi
+  if [ "$had_package" = "1" ]; then
+    fail "pipx could not update ${PACKAGE_NAME}. See the pipx output above."
+  fi
+  # pipx keeps the package when only the link fails.
+  pipx uninstall "$PACKAGE_NAME" >/dev/null 2>&1 || true
+  if pipx_venv_exists || is_pipx_link "${bin_dir}/${COMMAND_NAME}"; then
+    fail "pipx could not install ${PACKAGE_NAME}, and it left a partial install. See the pipx output above.
+  Remove it with: pipx uninstall ${PACKAGE_NAME}
+  Then run the installer again."
+  fi
+  return 1
 }
 
 # Returns 1 when the link cannot be written. An existing file that is not our
 # link is kept unless FORCE is set; LINK_SKIPPED records that.
 link_command() {
   local target="${VENV_DIR}/bin/${COMMAND_NAME}"
-  local link="${BIN_DIR}/${COMMAND_NAME}"
+  local link="${BIN_DIR}/${COMMAND_NAME}" home
 
   if [ -e "$link" ] || [ -L "$link" ]; then
     if is_our_link "$link"; then
@@ -458,7 +547,11 @@ link_command() {
         warn "$(old_pip_text "$link" "$LINK_OLD_PIP")"
       else
         LINK_OLD_PIP=""
-        warn "${link} already exists and was not made by this installer. It was not changed."
+        if home="$(other_pipx_home "$link")"; then
+          warn "$(other_pipx_text "$link" "$home")"
+        else
+          warn "${link} already exists and was not made by this installer. It was not changed."
+        fi
       fi
       LINK_SKIPPED=1
       return 0
@@ -581,7 +674,10 @@ install_with_pip_user() {
 }
 
 no_method_help() {
-  local how
+  local how why="pipx is not installed"
+  if [ "$SKIP_PIPX" = "1" ]; then
+    why="pipx cannot be used (see above)"
+  fi
   case "$(os_family)" in
     debian)
       how="    sudo apt install python3-venv     (the smaller package)
@@ -599,7 +695,11 @@ no_method_help() {
     or: install the venv module for your Python"
       ;;
   esac
-  fail "Cannot install: pipx is not installed, and this Python cannot make a virtual environment or install with pip --user.
+  if [ "$SKIP_PIPX" = "1" ]; then
+    how="    set PIPX_HOME and PIPX_BIN_DIR to directories that you own, or unset them
+    or: install the venv module for your Python (Debian and Ubuntu: sudo apt install python3-venv)"
+  fi
+  fail "Cannot install: ${why}, and this Python cannot make a virtual environment or install with pip --user.
   Do one of these, then run the installer again:
 ${how}"
 }
@@ -662,7 +762,7 @@ report() {
       warn "'${COMMAND_NAME}' in ${BIN_DIR} is the older pip --user copy, so it does not run this install."
       warn "Remove it as shown above and run the installer again. Until then, run ${exe}."
     else
-      warn "'${COMMAND_NAME}' in ${BIN_DIR} is another program, so it does not run this install."
+      warn "'${COMMAND_NAME}' in ${BIN_DIR} is not this install, so it does not run it."
       warn "Remove ${BIN_DIR}/${COMMAND_NAME} and run the installer again, or run it again with HYDRADB_CLI_FORCE=1. Until then, run ${exe}."
     fi
     return 0
@@ -689,8 +789,28 @@ report() {
   fi
 }
 
+choose_method() {
+  # Keep the method of an existing install, so a re-run upgrades it in place
+  # instead of making a second copy.
+  if [ "$SKIP_PIPX" = "0" ] && pipx_has_package; then
+    METHOD=pipx
+  elif have_our_venv && { venv_python_works || can_make_venv; }; then
+    METHOD=venv
+  elif pip_user_has_package && ! externally_managed; then
+    METHOD=pip-user
+  elif [ "$SKIP_PIPX" = "0" ] && has_pipx; then
+    METHOD=pipx
+  elif can_make_venv; then
+    METHOD=venv
+  elif "$PYTHON" -m pip --version >/dev/null 2>&1 && ! externally_managed; then
+    METHOD=pip-user
+  else
+    no_method_help
+  fi
+}
+
 main() {
-  local bin_dir
+  local bin_dir blocked
 
   refuse_root
 
@@ -710,27 +830,26 @@ main() {
   info "Installing ${PACKAGE_NAME} ${VERSION} from ${REPO}"
   info "Wheel: ${WHEEL_URL}"
 
-  # Keep the method of an existing install, so a re-run upgrades it in place
-  # instead of making a second copy.
-  if pipx_has_package; then
-    METHOD=pipx
-  elif have_our_venv && { venv_python_works || can_make_venv; }; then
-    METHOD=venv
-  elif pip_user_has_package && ! externally_managed; then
-    METHOD=pip-user
-  elif has_pipx; then
-    METHOD=pipx
-  elif can_make_venv; then
-    METHOD=venv
-  elif "$PYTHON" -m pip --version >/dev/null 2>&1 && ! externally_managed; then
-    METHOD=pip-user
-  else
-    no_method_help
+  choose_method
+  if [ "$METHOD" = "pipx" ] && blocked="$(pipx_blocked_dir)"; then
+    # A second copy would leave the old one on PATH and still report success.
+    if pipx_venv_exists; then
+      fail "pipx already has ${PACKAGE_NAME} in $(pipx_venvs_dir), but you cannot write to ${blocked}. It was not changed.
+  Ask the owner of that directory to update it. Or install your own copy:
+    curl -fsSL https://cli.hydradb.com/install | PIPX_HOME=\"\$HOME/.local/share/pipx\" PIPX_BIN_DIR=\"\$HOME/.local/bin\" bash"
+    fi
+    warn "pipx is installed, but you cannot write to its directory ${blocked}. Trying to install without pipx."
+    SKIP_PIPX=1
+    choose_method
+  fi
+  if [ "$METHOD" = "pipx" ] && ! install_with_pipx; then
+    warn "pipx could not install ${PACKAGE_NAME} (see the output above). Trying to install without pipx."
+    SKIP_PIPX=1
+    choose_method
   fi
 
   case "$METHOD" in
     pipx)
-      install_with_pipx
       bin_dir="$(pipx_bin_dir)"
       # check_pipx_target ran before pipx. This catches a file that came
       # later or a pipx that did not link: the command in its bin directory
