@@ -150,8 +150,13 @@ pipx install https://github.com/hydra-db/hydradb-cli/releases/download/v0.3.0/hy
 
 This is the latest release, 0.3.0. For a newer one, see [Releases](https://github.com/hydra-db/hydradb-cli/releases/latest).
 
-> **Note:** PyPI releases are paused. `pip install hydradb-cli` still resolves the older `0.1.0`, so use
-> the curl installer or the release wheel above to get the current version.
+### From PyPI
+
+```bash
+pipx install hydradb-cli
+```
+
+In a virtual environment, use `pip install hydradb-cli`.
 
 ### From source
 
