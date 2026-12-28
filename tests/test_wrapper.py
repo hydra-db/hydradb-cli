@@ -19,7 +19,6 @@ from hydra_db.types.handler_error_response import HandlerErrorResponse
 from hydradb_cli.hydra import HydraDB, HydraDBClientError
 from hydradb_cli.hydra.client import (
     _bool_str,
-    _Connectors,
     _is_envelope,
     _redirect_origin,
     _Resource,
@@ -411,18 +410,6 @@ class TestConnectors:
         w.connectors.remove_resource("c1", "r1")
         assert captured["request"].url.path.endswith("/connectors/c1/resources/r1")
 
-    def test_rotate_credentials_hides_the_generated_sdk_name(self):
-        """The SDK spells this `rotate_a_connectors_stored_o_auth_refresh_token`.
-
-        That name is generated from OpenAPI summary text and is exactly the
-        churn CONTRACT S2 exists to absorb, so it must appear nowhere outside
-        the wrapper.
-        """
-        captured = {}
-        w = _wrapper_with_response({"connector_id": "c1", "updated": True}, captured=captured)
-        w.connectors.rotate_credentials("c1", credentials={"access_token": "x"})
-        assert captured["request"].url.path.endswith("/connectors/c1/credentials")
-
     def test_providers_reads_the_catalogue_over_raw_http(self):
         """The SDK has no method for /connectors/providers."""
         captured = {}
@@ -597,143 +584,6 @@ class TestACL:
         w.context.relations(id="s1", acl=["dan@corp.com"])
         req = captured["request"]
         assert "dan%40corp.com" in str(req.url) or "dan@corp.com" in str(req.url)
-
-
-class TestRotateCredentialsSdkRename:
-    """The rotate method's SDK name is generated from the endpoint summary and
-    changed between 2.1.2 (`..._refresh_token`) and 2.1.4 (`..._internal_use_only`).
-    The wrapper resolves whichever spelling the installed SDK ships, so the CLI
-    is not pinned to one release."""
-
-    @staticmethod
-    def _wrapper_with_sdk_connectors(obj):
-        from unittest.mock import MagicMock
-
-        w = MagicMock()
-        w._sdk = types.SimpleNamespace(connectors=obj)
-        return _Connectors(w)
-
-    def test_uses_the_new_spelling_when_present(self):
-        seen = {}
-
-        class NewOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
-                self, cid, request=None, request_options=None
-            ):
-                seen["called"] = ("new", cid, request)
-                return {}
-
-        self._wrapper_with_sdk_connectors(NewOnly()).rotate_credentials("c1", credentials={"access_token": "x"})
-        assert seen["called"] == ("new", "c1", {"access_token": "x"})
-
-    def test_falls_back_to_the_older_spelling(self):
-        seen = {}
-
-        class OldOnly:
-            def rotate_a_connectors_stored_o_auth_refresh_token(self, cid, request=None, request_options=None):
-                seen["called"] = ("old", cid, request)
-                return {}
-
-        self._wrapper_with_sdk_connectors(OldOnly()).rotate_credentials("c1", credentials={"access_token": "x"})
-        assert seen["called"] == ("old", "c1", {"access_token": "x"})
-
-    def test_unknown_spelling_raises_a_named_error(self):
-        class Empty:
-            pass
-
-        try:
-            self._wrapper_with_sdk_connectors(Empty()).rotate_credentials("c1", credentials={})
-        except AttributeError as e:
-            assert "no known credential-rotation method" in str(e)
-        else:
-            raise AssertionError("expected AttributeError naming the tried spellings")
-
-    def test_sends_the_same_body_when_the_sdk_names_one_field(self):
-        """hydradb-sdk 2.1.8 takes ``refresh_token=`` in place of ``request=<dict>``.
-
-        The body must still be the whole credentials object, and a field the SDK
-        does not name must not be dropped (OSS-169).
-        """
-        seen = {}
-
-        class V218:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
-                self, cid, *, refresh_token, request_options=None
-            ):
-                seen["called"] = (cid, refresh_token, request_options)
-                return {}
-
-        self._wrapper_with_sdk_connectors(V218()).rotate_credentials(
-            "c1", credentials={"refresh_token": "r", "client_id": "i"}
-        )
-        cid, refresh_token, request_options = seen["called"]
-        assert (cid, refresh_token) == ("c1", "r")
-        assert request_options["additional_body_parameters"] == {"client_id": "i"}
-        assert request_options["max_retries"] == 0
-
-    def test_a_required_field_the_credentials_lack_is_omitted_not_invented(self):
-        seen = {}
-
-        class V218:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
-                self, cid, *, refresh_token, request_options=None
-            ):
-                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
-                return {}
-
-        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials={"access_token": "x"})
-        # ``...`` is the SDK's OMIT value: the field is left out of the body.
-        assert seen["called"] == (..., {"access_token": "x"})
-
-    def test_credential_fields_named_like_call_arguments_stay_in_the_body(self):
-        """A credentials object may hold ``id`` or ``request_options``. On 2.1.8
-        those are the path argument and the transport options, not body fields."""
-        seen = {}
-
-        class V218:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
-                self, id, *, refresh_token, request_options=None
-            ):
-                seen["called"] = (id, refresh_token, request_options)
-                return {}
-
-        creds = {"refresh_token": "r", "id": "acct-1", "request_options": "x"}
-        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
-        cid, refresh_token, request_options = seen["called"]
-        assert (cid, refresh_token) == ("c1", "r")
-        assert request_options["additional_body_parameters"] == {"id": "acct-1", "request_options": "x"}
-
-    def test_a_null_credential_field_is_sent_as_null(self):
-        """A null ``refresh_token`` is a value from the user's JSON. On 2.1.8 it
-        must reach the body as null, as on 2.1.7, and not become a missing
-        required keyword (``_invoke`` drops None keywords)."""
-        seen = {}
-
-        class V218:
-            def rotate_a_connectors_stored_o_auth_refresh_token_internal_use_only(
-                self, cid, *, refresh_token, request_options=None
-            ):
-                seen["called"] = (refresh_token, request_options["additional_body_parameters"])
-                return {}
-
-        creds = {"refresh_token": None, "access_token": "x"}
-        self._wrapper_with_sdk_connectors(V218()).rotate_credentials("c1", credentials=creds)
-        assert seen["called"] == (..., {"refresh_token": None, "access_token": "x"})
-
-    def test_installed_sdk_sends_the_credentials_as_the_body(self):
-        captured = {}
-        w = _wrapper_with_response({}, captured=captured)
-        creds = {"refresh_token": "r", "client_id": "i", "id": "acct-1", "request_options": "x"}
-        w.connectors.rotate_credentials("c1", credentials=creds)
-        assert captured["request"].url.path.endswith("/connectors/c1/credentials")
-        assert json.loads(captured["request"].content) == creds
-
-    def test_installed_sdk_sends_a_null_refresh_token_as_null(self):
-        captured = {}
-        w = _wrapper_with_response({}, captured=captured)
-        creds = {"refresh_token": None, "access_token": "x"}
-        w.connectors.rotate_credentials("c1", credentials=creds)
-        assert json.loads(captured["request"].content) == creds
 
 
 class TestSdkRangeCompat:

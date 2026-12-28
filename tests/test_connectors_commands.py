@@ -99,7 +99,6 @@ def _wrapper(**overrides):
     w.connectors.configure.return_value = {}
     w.connectors.resources.return_value = overrides.get("resources", [])
     w.connectors.sync.return_value = {}
-    w.connectors.rotate_credentials.return_value = {}
     w.connectors.delete.return_value = {}
     return w
 
@@ -121,12 +120,11 @@ def test_there_is_no_credentials_flag():
     Neither is something the user can undo afterwards, so the flag must not
     exist at all — not merely be discouraged.
     """
-    for argv in (["connectors", "create"], ["connectors", "rotate-credentials"]):
-        result = runner.invoke(app, [*argv, "--help"], env=_WIDE)
-        flat = re.sub(r"\s+", " ", _ANSI_RE.sub("", result.output))
-        assert "--credentials-stdin" in flat
-        assert "--credentials " not in flat
-        assert "--credentials=" not in flat
+    result = runner.invoke(app, ["connectors", "create", "--help"], env=_WIDE)
+    flat = re.sub(r"\s+", " ", _ANSI_RE.sub("", result.output))
+    assert "--credentials-stdin" in flat
+    assert "--credentials " not in flat
+    assert "--credentials=" not in flat
 
 
 def test_credentials_are_read_from_stdin():
