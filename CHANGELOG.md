@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **`database list` names the workspace.** The list comes from the workspace of your API key. The dashboard can be on another workspace of the same account, so the two lists could differ and nothing said why. The title now reads `Found 4 database(s) in workspace <name>` (the workspace id when the API sends no name), and an empty list says `No databases found in workspace <name>.` The `-o json` output carries the API's `workspace` object (`id`, `name`). With an API that does not send it, the output is as before. The title also moved onto the panel, so it no longer wraps to the width of the table.
+
 ### Fixed
 
 - **File ingest no longer treats an explicit API failure as queued.** When a response has no `results` list but reports `success: false` or a positive `failed_count`, the files in that batch are marked failed and the command exits 1 instead of reporting success. Responses with per-file `results` retain their existing handling.
