@@ -21,6 +21,7 @@ app = typer.Typer(help="View and manage CLI configuration.")
 CANONICAL_KEYS = {"api_key", "database", "collection", "base_url"}
 _DEPRECATED_KEY_ALIASES = {"tenant_id": "database", "sub_tenant_id": "collection"}
 VALID_KEYS = CANONICAL_KEYS | set(_DEPRECATED_KEY_ALIASES)
+_SCOPE_KEYS = {"database", "collection", *_DEPRECATED_KEY_ALIASES}
 
 
 @app.command()
@@ -104,6 +105,13 @@ def set_value(
 
     if key == "api_key" and not value.strip():
         print_error("API key cannot be empty. Use 'hydradb logout' to remove credentials.")
+
+    # A blank scope would replace the saved one and still print success: an unset
+    # variable in `config set database "$DB"` erased the database, and a collection
+    # of spaces was sent to the API as the collection name.
+    if key in _SCOPE_KEYS and not value.strip():
+        scope = _DEPRECATED_KEY_ALIASES.get(key, key)
+        print_error(f"{scope.capitalize()} cannot be empty. Check that the shell variable you pass to it is set.")
 
     if key == "base_url":
         if not value.strip():

@@ -2709,6 +2709,25 @@ class TestAuthAndConfig:
         assert hydradb_cli.config.get_collection() == "col-b"
         assert "col-b" in runner.invoke(app, ["config", "show"]).output
 
+    @pytest.mark.parametrize("value", ["", "   "], ids=["empty", "spaces"])
+    @pytest.mark.parametrize(
+        ("key", "scope"),
+        [
+            ("database", "Database"),
+            ("tenant_id", "Database"),
+            ("collection", "Collection"),
+            ("sub_tenant_id", "Collection"),
+        ],
+    )
+    def test_config_set_refuses_a_blank_scope_and_keeps_the_saved_one(self, key, scope, value):
+        """`config set database "$DB"` with an unset variable must not erase the saved database."""
+        save_config(database="prod", collection="docs")
+        result = runner.invoke(app, ["config", "set", key, value], env=_WIDE)
+        assert result.exit_code == 1
+        assert f"{scope} cannot be empty" in _flat(result.output)
+        assert hydradb_cli.config.get_database() == "prod"
+        assert hydradb_cli.config.get_collection() == "docs"
+
     @pytest.mark.parametrize(
         "key",
         [
