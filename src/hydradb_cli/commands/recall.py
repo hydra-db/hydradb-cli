@@ -8,10 +8,13 @@ the documented ``-o json`` contract do not break. New code should use
 import typer
 
 from hydradb_cli.commands import _impl
-from hydradb_cli.output import warn_deprecated
+from hydradb_cli.output import print_error, warn_deprecated
 from hydradb_cli.utils.common import ACL_READ_HELP
 
 app = typer.Typer(help="[dim](deprecated)[/dim] Recall context — use 'hydradb query'.")
+
+# `recall keyword --search-mode` values and the corpus each one reads.
+_SEARCH_MODE_KINDS = {"memories": "memory", "sources": "knowledge"}
 
 
 @app.command("full")
@@ -93,7 +96,12 @@ def keyword_recall(
 ) -> None:
     """[dim](deprecated)[/dim] Keyword/boolean search — use 'hydradb query --operator'."""
     warn_deprecated("recall keyword", "query --operator")
-    kind = "memory" if search_mode == "memories" else "knowledge" if search_mode == "sources" else None
+    # Only these two values name a corpus. Anything else used to fall through to
+    # None, which searches both, so `--search-mode memory` exited 0 with
+    # knowledge results mixed into what was asked to be memories only.
+    if search_mode is not None and search_mode not in _SEARCH_MODE_KINDS:
+        print_error(f"--search-mode must be one of: {', '.join(sorted(_SEARCH_MODE_KINDS))}. Got '{search_mode}'.")
+    kind = _SEARCH_MODE_KINDS.get(search_mode) if search_mode is not None else None
     _impl.do_query(
         query,
         kind=kind,
