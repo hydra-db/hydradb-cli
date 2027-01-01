@@ -2414,6 +2414,26 @@ class TestDeprecatedAliases:
         assert result.exit_code == 0
         assert w.context.query.call_args.kwargs["operator"] == "and"
 
+    @pytest.mark.parametrize(("search_mode", "kind"), [("memories", "memory"), ("sources", "knowledge")])
+    def test_recall_keyword_search_mode_picks_the_corpus(self, search_mode, kind):
+        _auth()
+        w = _wrapper(**{"context.query": {"chunks": []}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["recall", "keyword", "q", "--search-mode", search_mode])
+        assert result.exit_code == 0
+        assert w.context.query.call_args.kwargs["kind"] == kind
+
+    @pytest.mark.parametrize("search_mode", ["memory", "knowledge", "Memories", ""])
+    def test_recall_keyword_refuses_an_unknown_search_mode(self, search_mode):
+        # An unknown value used to search both corpora and exit 0.
+        _auth()
+        w = _wrapper(**{"context.query": {"chunks": []}})
+        with _patch_wrapper(w):
+            result = runner.invoke(app, ["recall", "keyword", "q", "--search-mode", search_mode])
+        assert result.exit_code == 1
+        assert "--search-mode must be one of: memories, sources" in result.output
+        assert not w.context.query.called
+
     def test_tenant_create(self):
         _auth()
         w = _wrapper(**{"databases.create": {"status": "accepted"}})
