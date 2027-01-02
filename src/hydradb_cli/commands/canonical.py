@@ -396,7 +396,12 @@ def doctor() -> None:
             with spinner("Checking API reachability..."):
                 _impl.get_wrapper().databases.readiness()
             reachable = True
-        except Exception as e:  # noqa: BLE001 - doctor reports, never raises
+        except typer.Exit:
+            # print_error has already reported this and exits with it — e.g. an
+            # invalid HYDRADB_TIMEOUT_SECONDS when the wrapper is built. Let it
+            # propagate once instead of reporting it again as a failed check.
+            raise
+        except Exception as e:  # noqa: BLE001 - doctor reports API failures, never raises them
             reachable = False
             detail = str(e)
 

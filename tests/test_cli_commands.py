@@ -2341,6 +2341,33 @@ class TestDoctor:
         error = json.loads(machine.stderr)
         assert error["success"] is False and "does not exist" in error["error"]
 
+    def test_doctor_invalid_timeout_shows_the_config_error_once(self, monkeypatch):
+        """A bad HYDRADB_TIMEOUT_SECONDS exits with that error alone, in both output modes.
+
+        Building the wrapper validates the timeout through ``print_error``,
+        which prints the config error and raises its exit. Doctor must let
+        that exit propagate: catching it as a failed reachability check would
+        print a second, bogus health-check error (and, in json mode, a result
+        on stdout claiming the API was checked and found unreachable).
+        """
+        _auth()
+        monkeypatch.setenv("HYDRADB_TIMEOUT_SECONDS", "0")
+        human = runner.invoke(app, ["doctor"], env=_WIDE)
+        machine = runner.invoke(app, ["-o", "json", "doctor"])
+        assert human.exit_code == 1
+        assert human.stderr.count("HYDRADB_TIMEOUT_SECONDS must be a positive number of seconds") == 1
+        assert "Health check failed" not in human.stderr
+        assert "Health check failed" not in human.stdout
+        assert "command_error" not in human.output
+        assert "Reachable" not in human.output
+        assert machine.exit_code == 1
+        assert machine.stdout.strip() == ""
+        assert machine.stderr.count("HYDRADB_TIMEOUT_SECONDS must be a positive number of seconds") == 1
+        assert "Health check failed" not in machine.stderr
+        error = json.loads(machine.stderr)
+        assert error["success"] is False
+        assert "HYDRADB_TIMEOUT_SECONDS must be a positive number of seconds, got '0'" in error["error"]
+
     # OSS-189: doctor names where the database comes from, like it does for the key.
     def test_doctor_names_env_var_that_sets_database(self, monkeypatch):
         save_config(api_key="k-abcdef1234567890", database="sg-financialsdb")
